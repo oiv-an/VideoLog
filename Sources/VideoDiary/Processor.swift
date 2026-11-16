@@ -1,0 +1,509 @@
+import Foundation
+
+/// Paths of one recording inside <root>/<YYYY-MM-DD>/<base>/, every file prefixed with <base>_
+/// base example: D01_R02_2026-11-16_11-13-06_NhaTrang_VN
+struct LogPaths {
+    let dir: URL
+    var base: String = ""
+    private func f(_ name: String) -> URL {
+        dir.appendingPathComponent(base.isEmpty ? name : "\(base)_\(name)")
+    }
+    var original: URL { f("original.mov") }
+    var video: URL { f("video.mp4") }
+    var videoHUD: URL { f("video_hud.mp4") }
+    var hudTemp: URL { dir.appendingPathComponent(".hud") }
+    var audioRaw: URL { f("audio_raw.wav") }
+    var audioClean: URL { f("audio_clean.wav") }
+    var sttTemp: URL { dir.appendingPathComponent(".stt.m4a") }
+    var mp3: URL { f("audio.mp3") }
+    var transcript: URL { f("transcript.txt") }
+    var transcriptJSON: URL { f("transcript.json") }
+    var meta: URL { f("meta.json") }
+    var details: URL { f("details.md") }
+    var log: URL { f("processing.log") }
+}
+
+enum StepState: Equatable {
+    case pending, running, done
+    case failed(String)
+    case skipped(String)
+}
+
+struct Step: Identifiable, Equatable {
+    let id: String
+    let title: String
+    var state: StepState = .pending
+}
+
+/// Post-processing after Stop: split raw audio, clean audio (RNNoise + compressor + loudnorm),
+/// final mp4 with clean audio, transcription (GigaAM -> Groq fallback), meta.json.
+final class Processor: ObservableObject {
+    @Published var steps: [Step] = []
+    @Published var busy = false
+    @Published var lastDir: URL?
+    var lastPaths: LogPaths?
+    @Published var lastTranscript: String = ""
+    @Published var sttProvider: String = ""
+    @Published var uploadInfo: String = ""
+
+    private let queue = DispatchQueue(label: "videodiary.processor")
+
+    private static let stepDefs: [(String, String)] = [
+        ("raw", "AUDIO RAW · извлечение"),
+        ("clean", "AUDIO CLEAN · шумодав + уровень"),
+        ("video", "VIDEO · сборка mp4"),
+        ("hud", "VIDEO HUD · версия с интерфейсом"),
+        ("mp3", "AUDIO MP3 · для LifeTrend"),
+        ("upload", "LIFETREND · отправка"),
+        ("stt", "TRANSCRIPT · локально"),
+    ]
+
+    func process(paths: LogPaths, meta: [String: Any], config: AppConfig, modelPath: String) {
+        busy = true
+        lastDir = paths.dir
+        lastPaths = paths
+        lastTranscript = ""
+        sttProvider = ""
+        uploadInfo = ""
+        steps = Self.stepDefs.map { Step(id: $0.0, title: $0.1) }
+
+        queue.async {
+            var meta = meta
+            let duration = meta["duration_sec"] as? Double ?? 60
+            let ffTimeout = 120 + duration * 3
+            let ff = config.ffmpegPath
+            var log = ""
+
+            func run(_ id: String, _ args: [String]) -> Bool {
+                self.set(id, .running)
+                let r = Shell.run(ff, args, timeout: ffTimeout)
+                log +=
+                    "$ ffmpeg \(args.joined(separator: " "))\nexit=\(r.status)\n\(r.stderrTail)\n\n"
+                if r.status == 0 {
+                    self.set(id, .done)
+                    return true
+                }
+                self.set(id, .failed(r.timedOut ? "таймаут" : "ffmpeg exit \(r.status)"))
+                return false
+            }
+
+            let src = paths.original.path
+            // 1. Raw audio exactly as recorded (24-bit PCM, untouched)
+            let rawOK = run(
+                "raw",
+                ["-y", "-hide_banner", "-i", src, "-vn", "-c:a", "pcm_s24le", paths.audioRaw.path])
+
+            // 2. Clean voice track: mono, highpass, RNNoise, compressor, EBU R128 loudness
+            let filter = config.audioFilter.replacingOccurrences(of: "{MODEL}", with: modelPath)
+            let cleanOK =
+                rawOK
+                && run(
+                    "clean",
+                    [
+                        "-y", "-hide_banner", "-i", paths.audioRaw.path,
+                        "-af", filter, "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le",
+                        paths.audioClean.path,
+                    ])
+            if !rawOK { self.set("clean", .skipped("нет raw")) }
+
+            // 3. Final mp4: original video stream (copy, no re-encode) + clean audio in AAC
+            let audioForVideo = cleanOK ? paths.audioClean.path : paths.audioRaw.path
+            let videoOK =
+                rawOK
+                && run(
+                    "video",
+                    [
+                        "-y", "-hide_banner", "-i", src, "-i", audioForVideo,
+                        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a",
+                        "256k",
+                        "-movflags", "+faststart", "-shortest", paths.video.path,
+                    ])
+            if !rawOK { self.set("video", .skipped("нет raw")) }
+            if videoOK && !config.keepOriginalMov {
+                try? FileManager.default.removeItem(at: paths.original)
+            }
+
+            // 3b. HUD version (see renderHUD)
+            var hudOK = false
+            if videoOK {
+                self.set("hud", .running)
+                let r = Self.renderHUD(
+                    video: paths.video, out: paths.videoHUD, tempDir: paths.hudTemp, meta: meta,
+                    duration: duration, config: config, timeout: ffTimeout)
+                log += r.log
+                hudOK = r.error == nil
+                self.set("hud", hudOK ? .done : .failed(r.error ?? "ошибка"))
+            } else {
+                self.set("hud", .skipped("нет видео"))
+            }
+
+            // 4. MP3 from clean audio (same format as DJI Osmo Loader) -> LifeTrend, it transcribes itself
+            let mp3Src = cleanOK ? paths.audioClean.path : paths.audioRaw.path
+            let mp3OK =
+                rawOK
+                && run(
+                    "mp3",
+                    [
+                        "-y", "-hide_banner", "-i", mp3Src, "-c:a", "libmp3lame", "-b:a", "32k",
+                        "-ar", "22050", "-ac", "1", paths.mp3.path,
+                    ])
+            if !rawOK { self.set("mp3", .skipped("нет аудио")) }
+            let lt = config.lifetrend
+            if !lt.enabled || lt.apiKey.isEmpty {
+                self.set("upload", .skipped(lt.enabled ? "нет ключа" : "выключено"))
+            } else if !mp3OK {
+                self.set("upload", .skipped("нет mp3"))
+            } else {
+                self.set("upload", .running)
+                let name = paths.mp3.lastPathComponent
+                let r = Uploader.upload(
+                    file: paths.mp3, filename: name, url: lt.url, apiKey: lt.apiKey,
+                    timeout: lt.timeoutSec)
+                log += "LIFETREND: \(r.log)\n"
+                if let id = r.id {
+                    meta["lifetrend_id"] = id
+                    meta["lifetrend_sent_at"] = ISO8601DateFormatter().string(from: Date())
+                    self.set("upload", .done)
+                    DispatchQueue.main.async { self.uploadInfo = "id=\(id)" }
+                } else {
+                    self.set("upload", .failed(r.log))
+                }
+            }
+
+            // 5. Optional local transcription (only if a provider is enabled in config)
+            if !config.stt.contains(where: { $0.enabled && !$0.apiKey.isEmpty }) {
+                self.set("stt", .skipped("выключено, текст делает LifeTrend"))
+            } else if cleanOK || rawOK {
+                self.set("stt", .running)
+                let sttSrc = cleanOK ? paths.audioClean.path : paths.audioRaw.path
+                let enc = Shell.run(
+                    ff,
+                    [
+                        "-y", "-hide_banner", "-i", sttSrc, "-ac", "1", "-ar", "16000",
+                        "-c:a", "aac", "-b:a", "48k", paths.sttTemp.path,
+                    ], timeout: ffTimeout)
+                if enc.status == 0 {
+                    let res = STTClient.transcribe(
+                        file: paths.sttTemp, providers: config.stt,
+                        timeout: config.sttTimeoutSec)
+                    log += "STT: \(res.log)\n"
+                    if let text = res.text {
+                        try? text.write(to: paths.transcript, atomically: true, encoding: .utf8)
+                        if let raw = res.raw { try? raw.write(to: paths.transcriptJSON) }
+                        meta["stt_provider"] = res.provider
+                        DispatchQueue.main.async {
+                            self.lastTranscript = text
+                            self.sttProvider = res.provider ?? ""
+                        }
+                        self.set("stt", .done)
+                    } else {
+                        self.set("stt", .failed(res.error ?? "ошибка"))
+                    }
+                    try? FileManager.default.removeItem(at: paths.sttTemp)
+                } else {
+                    self.set("stt", .failed("ffmpeg exit \(enc.status)"))
+                }
+            } else {
+                self.set("stt", .skipped("нет аудио"))
+            }
+
+            let fm = FileManager.default
+            meta["files"] = [
+                "audio_mp3": mp3OK ? paths.mp3.lastPathComponent : nil,
+                "video": videoOK ? paths.video.lastPathComponent : nil,
+                "video_hud": hudOK ? paths.videoHUD.lastPathComponent : nil,
+                "audio_raw": rawOK ? paths.audioRaw.lastPathComponent : nil,
+                "audio_clean": cleanOK ? paths.audioClean.lastPathComponent : nil,
+                "transcript": fm.fileExists(atPath: paths.transcript.path)
+                    ? paths.transcript.lastPathComponent : nil,
+                "details": paths.details.lastPathComponent,
+                "original": fm.fileExists(atPath: paths.original.path)
+                    ? paths.original.lastPathComponent : nil,
+            ].compactMapValues { $0 }
+            meta["audio_filter"] = config.audioFilter
+            meta["processed_at"] = ISO8601DateFormatter().string(from: Date())
+            meta["status"] = (rawOK && cleanOK && videoOK) ? "ready" : "partial"
+            if let data = try? JSONSerialization.data(
+                withJSONObject: meta,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            {
+                try? data.write(to: paths.meta)
+            }
+            try? Self.detailsMarkdown(meta).write(
+                to: paths.details, atomically: true, encoding: .utf8)
+            try? log.write(to: paths.log, atomically: true, encoding: .utf8)
+            DispatchQueue.main.async { self.busy = false }
+        }
+    }
+
+    /// HUD version: static overlay PNG + 2 fps REC-timer PNG sequence, HEVC hardware encode (small file).
+    /// Safe to call from the main thread (CLI) or a background queue (app).
+    static func renderHUD(
+        video: URL, out: URL, tempDir: URL, meta: [String: Any], duration: Double,
+        config: AppConfig, timeout: Double
+    ) -> (error: String?, log: String) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: tempDir)
+        try? fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        let size = hudTargetSize(for: video)
+        let k = size.height / 640
+        let tSize = CGSize(width: (300 * k).rounded(), height: (40 * k).rounded())
+        let overlay = tempDir.appendingPathComponent("overlay.png")
+        let frames = Int(duration * 2) + 2
+        let draw: () -> Bool = {
+            MainActor.assumeIsolated {
+                let lines = HUDLines(meta: meta)
+                guard
+                    HUDRender.png(
+                        HUDOverlayStatic(lines: lines, size: size), size: size, to: overlay)
+                else { return false }
+                for i in 0..<frames {
+                    autoreleasepool {
+                        let url = tempDir.appendingPathComponent(String(format: "t_%05d.png", i))
+                        _ = HUDRender.png(
+                            HUDTimer(elapsed: i / 2, dotOn: i % 2 == 0, size: tSize, k: k),
+                            size: tSize, to: url)
+                    }
+                }
+                return true
+            }
+        }
+        let rendered = Thread.isMainThread ? draw() : DispatchQueue.main.sync(execute: draw)
+        guard rendered else { return ("рендер оверлея", "HUD: overlay render failed\n") }
+        let W = Int(size.width)
+        let H = Int(size.height)
+        let m = Int(30 * k)
+        let fc =
+            "[0:v]fps=30,scale=\(W):\(H),setsar=1[b];"
+            + "[b][1:v]overlay=0:0:shortest=1[o];"
+            + "[o][2:v]overlay=x=W-w-\(m):y=\(m):eof_action=pass[v]"
+        let args = [
+            "-y", "-hide_banner", "-i", video.path,
+            "-loop", "1", "-framerate", "30", "-i", overlay.path,
+            "-framerate", "2", "-i", tempDir.appendingPathComponent("t_%05d.png").path,
+            "-filter_complex", fc, "-map", "[v]", "-map", "0:a?",
+            "-c:v", "hevc_videotoolbox", "-b:v", config.hudBitrate,
+            "-tag:v", "hvc1", "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", out.path,
+        ]
+        let r = Shell.run(config.ffmpegPath, args, timeout: timeout)
+        let log = "$ ffmpeg \(args.joined(separator: " "))\nexit=\(r.status)\n\(r.stderrTail)\n\n"
+        if r.status == 0 { return (nil, log) }
+        return (r.timedOut ? "таймаут" : "ffmpeg exit \(r.status)", log)
+    }
+
+    /// Human-readable details file (also good context for the AI editor later).
+    static func detailsMarkdown(_ m: [String: Any]) -> String {
+        func s(_ k: String) -> String { m[k].map { "\($0)" } ?? "—" }
+        let place = m["location"] as? [String: Any]
+        let w = m["weather"] as? [String: Any]
+        func p(_ k: String) -> String { place?[k].map { "\($0)" } ?? "—" }
+        func wv(_ k: String) -> String { w?[k].map { "\($0)" } ?? "—" }
+        let dur = Int((m["duration_sec"] as? Double) ?? 0)
+        var out = """
+            # Video log · Day \(s("day_number")) · Record \(s("record_number"))
+
+            - ID: \(s("id"))
+            - Recorded: \(s("recorded_local")) (\(s("timezone")))
+            - Duration: \(dur / 60) min \(dur % 60) s
+            - Camera: \(s("camera")) · \(s("video_format"))
+            - Microphone: \(s("microphone"))
+
+            ## Location
+            - Place: \(p("city")), \(p("region")), \(p("country")) (\(p("countryCode")))
+            - Coordinates: \(p("lat")), \(p("lon")) · source: \(p("source"))
+
+            """
+        if w != nil {
+            out += """
+                ## Weather (Open-Meteo)
+                - \(wv("text")), \(wv("tempC")) °C (feels like \(wv("feelsC")) °C)
+                - Humidity: \(wv("humidity")) % · Wind: \(wv("windKmh")) km/h · Clouds: \(wv("cloudPct")) %
+                - Precipitation: \(wv("precipMm")) mm · Sunrise \(wv("sunrise")) · Sunset \(wv("sunset"))
+
+                """
+        }
+        out += "\n## Pipeline\n- Status: \(s("status"))\n- LifeTrend id: \(s("lifetrend_id"))\n"
+        return out
+    }
+
+    private func set(_ id: String, _ state: StepState) {
+        DispatchQueue.main.async {
+            if let i = self.steps.firstIndex(where: { $0.id == id }) { self.steps[i].state = state }
+        }
+    }
+}
+
+// MARK: - Shell with enforced timeout
+
+enum Shell {
+    struct Result {
+        let status: Int32
+        let stderrTail: String
+        let timedOut: Bool
+    }
+
+    static func run(_ exe: String, _ args: [String], timeout: TimeInterval) -> Result {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        let errPipe = Pipe()
+        p.standardError = errPipe
+        p.standardOutput = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        var errData = Data()
+        let lock = NSLock()
+        errPipe.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            lock.lock()
+            errData.append(d)
+            if errData.count > 64_000 { errData = errData.suffix(32_000) }
+            lock.unlock()
+        }
+        do { try p.run() } catch {
+            return Result(
+                status: -1, stderrTail: "launch failed: \(error.localizedDescription)",
+                timedOut: false)
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        var timedOut = false
+        while p.isRunning {
+            if Date() > deadline {
+                timedOut = true
+                p.terminate()
+                Thread.sleep(forTimeInterval: 2)
+                if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        p.waitUntilExit()
+        errPipe.fileHandleForReading.readabilityHandler = nil
+        lock.lock()
+        let tail = String(decoding: errData.suffix(3000), as: UTF8.self)
+        lock.unlock()
+        return Result(
+            status: timedOut ? -9 : p.terminationStatus, stderrTail: tail, timedOut: timedOut)
+    }
+}
+
+// MARK: - STT (OpenAI-compatible multipart), providers tried in order
+
+enum STTClient {
+    struct Result {
+        var text: String?
+        var provider: String?
+        var raw: Data?
+        var error: String?
+        var log: String
+    }
+
+    static func transcribe(file: URL, providers: [STTProvider], timeout: TimeInterval) -> Result {
+        var log = ""
+        var lastErr = "нет настроенных провайдеров"
+        guard let audio = try? Data(contentsOf: file) else {
+            return Result(error: "нет файла", log: "no file")
+        }
+        for p in providers where p.enabled {
+            if p.apiKey.isEmpty || p.url.isEmpty {
+                log += "[\(p.name)] skipped: no key/url; "
+                continue
+            }
+            let isGroq = p.url.contains("groq.com")
+            var fields = ["model": p.model, "response_format": isGroq ? "verbose_json" : "json"]
+            if let lang = p.language, !lang.isEmpty { fields["language"] = lang }
+            let (data, status, err) = post(
+                url: p.url, key: p.apiKey, fields: fields, file: audio,
+                filename: "audio.m4a", mime: "audio/mp4", timeout: timeout)
+            if let data, status == 200,
+                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let text = obj["text"] as? String
+            {
+                log += "[\(p.name)] ok; "
+                return Result(
+                    text: text.trimmingCharacters(in: .whitespacesAndNewlines), provider: p.name,
+                    raw: data, error: nil, log: log)
+            }
+            let body = data.map { String(decoding: $0.prefix(300), as: UTF8.self) } ?? ""
+            lastErr = "\(p.name): \(err ?? "HTTP \(status)") \(body)"
+            log += "[\(p.name)] fail: \(lastErr); "
+        }
+        return Result(error: lastErr, log: log)
+    }
+
+    static func post(
+        url: String, key: String, fields: [String: String], file: Data,
+        filename: String, mime: String, timeout: TimeInterval,
+        headers: [String: String]? = nil
+    ) -> (Data?, Int, String?) {
+        guard let u = URL(string: url) else { return (nil, 0, "bad url") }
+        let boundary = "VD-\(UUID().uuidString)"
+        var body = Data()
+        func add(_ s: String) { body.append(s.data(using: .utf8)!) }
+        for (k, v) in fields {
+            add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(k)\"\r\n\r\n\(v)\r\n")
+        }
+        add(
+            "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\nContent-Type: \(mime)\r\n\r\n"
+        )
+        body.append(file)
+        add("\r\n--\(boundary)--\r\n")
+
+        var req = URLRequest(url: u, timeoutInterval: timeout)
+        req.httpMethod = "POST"
+        if let headers {
+            for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        } else {
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+        req.setValue(
+            "multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = timeout
+        let session = URLSession(configuration: cfg)
+        let sem = DispatchSemaphore(value: 0)
+        var out: (Data?, Int, String?) = (nil, 0, nil)
+        session.dataTask(with: req) { d, r, e in
+            out = (d, (r as? HTTPURLResponse)?.statusCode ?? 0, e?.localizedDescription)
+            sem.signal()
+        }.resume()
+        if sem.wait(timeout: .now() + timeout + 5) == .timedOut { return (nil, 0, "таймаут") }
+        session.finishTasksAndInvalidate()
+        return out
+    }
+}
+
+// MARK: - LifeTrend upload (same contract as DJI Osmo Loader `_send_to_webhook`)
+
+enum Uploader {
+    struct Result {
+        var id: String?
+        var log: String
+    }
+
+    static func upload(
+        file: URL, filename: String, url: String, apiKey: String, timeout: TimeInterval
+    ) -> Result {
+        guard let data = try? Data(contentsOf: file) else {
+            return Result(id: nil, log: "нет файла")
+        }
+        let (body, status, err) = STTClient.post(
+            url: url, key: apiKey, fields: [:], file: data, filename: filename,
+            mime: "audio/mpeg", timeout: timeout,
+            headers: ["x-api-key": apiKey, "User-Agent": "Mozilla/5.0 DJI-uploader"])
+        let text = body.map { String(decoding: $0.prefix(300), as: UTF8.self) } ?? ""
+        if status == 200 || status == 201,
+            let b = body,
+            let obj = try? JSONSerialization.jsonObject(with: b) as? [String: Any],
+            obj["success"] as? Bool == true
+        {
+            let id = obj["id"].map { "\($0)" } ?? "?"
+            return Result(id: id, log: "ok id=\(id)")
+        }
+        return Result(id: nil, log: err ?? "HTTP \(status) \(text)")
+    }
+}
