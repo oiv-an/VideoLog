@@ -20,6 +20,8 @@ struct LogPaths {
     var transcriptJSON: URL { f("transcript.json") }
     var meta: URL { f("meta.json") }
     var details: URL { f("details.md") }
+    var timed: URL { f("transcript_timed.txt") }
+    var srt: URL { f("subtitles.srt") }
     var log: URL { f("processing.log") }
 }
 
@@ -55,6 +57,7 @@ final class Processor: ObservableObject {
         ("hud", "VIDEO HUD · версия с интерфейсом"),
         ("mp3", "AUDIO MP3 · для LifeTrend"),
         ("upload", "LIFETREND · отправка"),
+        ("subs", "SUBTITLES · Gemini, тайм-коды"),
         ("stt", "TRANSCRIPT · локально"),
     ]
 
@@ -170,6 +173,26 @@ final class Processor: ObservableObject {
                 }
             }
 
+            // 4b. Timed transcript + SRT via LLM proxy (for the AI editing agent)
+            let sc = config.subtitles
+            if !sc.enabled || sc.apiKey.isEmpty {
+                self.set("subs", .skipped(sc.enabled ? "нет ключа" : "выключено"))
+            } else if !mp3OK {
+                self.set("subs", .skipped("нет mp3"))
+            } else {
+                self.set("subs", .running)
+                let r = Subtitles.make(
+                    mp3: paths.mp3, timed: paths.timed, srt: paths.srt, duration: duration,
+                    config: sc)
+                log += "SUBTITLES: \(r.log)\n"
+                if r.ok {
+                    meta["subtitles_model"] = sc.model
+                    self.set("subs", .done)
+                } else {
+                    self.set("subs", .failed(r.log))
+                }
+            }
+
             // 5. Optional local transcription (only if a provider is enabled in config)
             if !config.stt.contains(where: { $0.enabled && !$0.apiKey.isEmpty }) {
                 self.set("stt", .skipped("выключено, текст делает LifeTrend"))
@@ -217,6 +240,10 @@ final class Processor: ObservableObject {
                 "transcript": fm.fileExists(atPath: paths.transcript.path)
                     ? paths.transcript.lastPathComponent : nil,
                 "details": paths.details.lastPathComponent,
+                "transcript_timed": fm.fileExists(atPath: paths.timed.path)
+                    ? paths.timed.lastPathComponent : nil,
+                "subtitles_srt": fm.fileExists(atPath: paths.srt.path)
+                    ? paths.srt.lastPathComponent : nil,
                 "original": fm.fileExists(atPath: paths.original.path)
                     ? paths.original.lastPathComponent : nil,
             ].compactMapValues { $0 }
@@ -478,6 +505,111 @@ enum STTClient {
 }
 
 // MARK: - LifeTrend upload (same contract as DJI Osmo Loader `_send_to_webhook`)
+
+// MARK: - Timed transcript via LLM proxy (Gemini Flash accepts mp3 as input_audio)
+
+enum Subtitles {
+    static let prompt =
+        "Транскрибируй это аудио на русском дословно. Разбей на фразы, перед каждой фразой "
+        + "поставь метку времени начала в формате [mm:ss]. Каждая фраза с новой строки. "
+        + "Ничего не добавляй от себя."
+
+    /// Sends mp3, writes `[mm:ss] phrase` text + SRT (end = next start, last = audio end).
+    static func make(
+        mp3: URL, timed: URL, srt: URL, duration: Double, config c: SubtitlesConfig
+    ) -> (ok: Bool, log: String) {
+        guard let data = try? Data(contentsOf: mp3), let u = URL(string: c.url) else {
+            return (false, "нет mp3/url")
+        }
+        let body: [String: Any] = [
+            "model": c.model,
+            "messages": [
+                [
+                    "role": "user",
+                    "content": [
+                        ["type": "text", "text": prompt],
+                        [
+                            "type": "input_audio",
+                            "input_audio": ["data": data.base64EncodedString(), "format": "mp3"],
+                        ],
+                    ],
+                ]
+            ],
+        ]
+        var req = URLRequest(url: u, timeoutInterval: c.timeoutSec)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(c.apiKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // Default UA got HTTP 403 "error code: 1010" from the upstream provider
+        req.setValue("Mozilla/5.0 VideoDiary/0.1", forHTTPHeaderField: "User-Agent")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = c.timeoutSec
+        cfg.timeoutIntervalForResource = c.timeoutSec
+        let session = URLSession(configuration: cfg)
+        let sem = DispatchSemaphore(value: 0)
+        var out: (Data?, Int, String?) = (nil, 0, nil)
+        session.dataTask(with: req) { d, r, e in
+            out = (d, (r as? HTTPURLResponse)?.statusCode ?? 0, e?.localizedDescription)
+            sem.signal()
+        }.resume()
+        if sem.wait(timeout: .now() + c.timeoutSec + 5) == .timedOut { return (false, "таймаут") }
+        session.finishTasksAndInvalidate()
+
+        guard out.1 == 200, let d = out.0,
+            let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+            let msg = ((obj["choices"] as? [[String: Any]])?.first?["message"]) as? [String: Any],
+            let text = msg["content"] as? String, !text.isEmpty
+        else {
+            let b = out.0.map { String(decoding: $0.prefix(300), as: UTF8.self) } ?? ""
+            return (false, out.2 ?? "HTTP \(out.1) \(b)")
+        }
+        try? text.write(to: timed, atomically: true, encoding: .utf8)
+        let cues = parse(text)
+        try? toSRT(cues, duration: duration).write(to: srt, atomically: true, encoding: .utf8)
+        return (true, "ok \(c.model), \(cues.count) cues")
+    }
+
+    /// Lines like "[01:05] text" or "[1:02:03] text" → (seconds, text)
+    static func parse(_ text: String) -> [(Double, String)] {
+        let re = try! NSRegularExpression(
+            pattern: #"^\s*\[?(\d{1,2}):(\d{2})(?::(\d{2}))?\]?\s*(.*)$"#)
+        var res: [(Double, String)] = []
+        for line in text.components(separatedBy: .newlines) {
+            let ns = line as NSString
+            guard let m = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length))
+            else { continue }
+            func g(_ i: Int) -> String? {
+                let r = m.range(at: i)
+                return r.location == NSNotFound ? nil : ns.substring(with: r)
+            }
+            let a = Double(g(1) ?? "0") ?? 0
+            let b = Double(g(2) ?? "0") ?? 0
+            let t = g(3).map { a * 3600 + b * 60 + (Double($0) ?? 0) } ?? (a * 60 + b)
+            let s = (g(4) ?? "").trimmingCharacters(in: .whitespaces)
+            if !s.isEmpty { res.append((t, s)) }
+        }
+        return res
+    }
+
+    static func toSRT(_ cues: [(Double, String)], duration: Double) -> String {
+        func ts(_ t: Double) -> String {
+            let ms = Int((t * 1000).rounded())
+            return String(
+                format: "%02d:%02d:%02d,%03d", ms / 3_600_000, (ms / 60000) % 60, (ms / 1000) % 60,
+                ms % 1000)
+        }
+        var out = ""
+        for (i, c) in cues.enumerated() {
+            var end = i + 1 < cues.count ? cues[i + 1].0 : max(duration, c.0 + 2)
+            if end <= c.0 { end = c.0 + 1 }
+            end = min(end, c.0 + 10)  // keep a single cue readable
+            out += "\(i + 1)\n\(ts(c.0)) --> \(ts(end))\n\(c.1)\n\n"
+        }
+        return out
+    }
+}
 
 enum Uploader {
     struct Result {

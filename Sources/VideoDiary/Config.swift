@@ -22,11 +22,25 @@ struct LifeTrendConfig: Codable {
         apiKey: "", timeoutSec: 300)
 }
 
+/// Timed transcript (subtitles) via LLM proxy (OpenAI-compatible chat with input_audio), e.g. Gemini Flash.
+struct SubtitlesConfig: Codable {
+    var enabled: Bool
+    var url: String
+    var apiKey: String
+    var model: String
+    var timeoutSec: Double
+
+    static let defaults = SubtitlesConfig(
+        enabled: true, url: "https://prox.ivol.pro/v1/chat/completions",
+        apiKey: "", model: "gemini-3.8-flash", timeoutSec: 300)
+}
+
 /// App configuration. Lives outside the repo: ~/.config/videodiary/config.json (chmod 600, contains keys).
 struct AppConfig: Codable {
     var lifetrend: LifeTrendConfig = .defaults
     /// HEVC bitrate of the HUD version (hardware encoder). 3M ≈ 22 MB per minute at 1080p.
     var hudBitrate: String = "3M"
+    var subtitles: SubtitlesConfig = .defaults
     var outputRoot: String
     var fallbackRoot: String
     var ffmpegPath: String
@@ -90,6 +104,8 @@ struct AppConfig: Codable {
         lifetrend =
             try c.decodeIfPresent(LifeTrendConfig.self, forKey: .lifetrend) ?? .defaults
         hudBitrate = try c.decodeIfPresent(String.self, forKey: .hudBitrate) ?? "3M"
+        subtitles =
+            try c.decodeIfPresent(SubtitlesConfig.self, forKey: .subtitles) ?? .defaults
     }
 }
 
