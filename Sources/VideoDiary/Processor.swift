@@ -161,7 +161,7 @@ final class Processor: ObservableObject {
                 let name = paths.mp3.lastPathComponent
                 let r = Uploader.upload(
                     file: paths.mp3, filename: name, url: lt.url, apiKey: lt.apiKey,
-                    timeout: lt.timeoutSec)
+                    timeout: lt.timeoutSec, source: lt.source, tag: lt.tag)
                 log += "LIFETREND: \(r.log)\n"
                 if let id = r.id {
                     meta["lifetrend_id"] = id
@@ -353,6 +353,73 @@ final class Processor: ObservableObject {
         }
         out += "\n## Pipeline\n- Status: \(s("status"))\n- LifeTrend id: \(s("lifetrend_id"))\n"
         return out
+    }
+
+    /// «ПОВТОРИТЬ» in the HUD: rerun one failed network step (LifeTrend upload or subtitles)
+    /// for the last recording and update its meta.json / details.md.
+    func retry(_ id: String, config: AppConfig) {
+        guard !busy, let paths = lastPaths else { return }
+        busy = true
+        set(id, .running)
+        queue.async {
+            var meta: [String: Any] = [:]
+            if let d = try? Data(contentsOf: paths.meta),
+                let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+            {
+                meta = o
+            }
+            var line = ""
+            switch id {
+            case "upload":
+                let lt = config.lifetrend
+                let r = Uploader.upload(
+                    file: paths.mp3, filename: paths.mp3.lastPathComponent, url: lt.url,
+                    apiKey: lt.apiKey, timeout: lt.timeoutSec, source: lt.source, tag: lt.tag)
+                line = "RETRY LIFETREND: \(r.log)\n"
+                if let rid = r.id {
+                    meta["lifetrend_id"] = rid
+                    meta["lifetrend_sent_at"] = ISO8601DateFormatter().string(from: Date())
+                    self.set(id, .done)
+                    DispatchQueue.main.async { self.uploadInfo = "id=\(rid)" }
+                } else {
+                    self.set(id, .failed(r.log))
+                }
+            case "subs":
+                let sc = config.subtitles
+                let duration = meta["duration_sec"] as? Double ?? 0
+                let r = Subtitles.make(
+                    mp3: paths.mp3, timed: paths.timed, srt: paths.srt, duration: duration,
+                    config: sc)
+                line = "RETRY SUBTITLES: \(r.log)\n"
+                if r.ok {
+                    meta["subtitles_model"] = sc.model
+                    var f = meta["files"] as? [String: Any] ?? [:]
+                    f["transcript_timed"] = paths.timed.lastPathComponent
+                    f["subtitles_srt"] = paths.srt.lastPathComponent
+                    meta["files"] = f
+                    self.set(id, .done)
+                } else {
+                    self.set(id, .failed(r.log))
+                }
+            default:
+                self.set(id, .failed("повтор не поддерживается"))
+            }
+            if !meta.isEmpty,
+                let data = try? JSONSerialization.data(
+                    withJSONObject: meta,
+                    options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            {
+                try? data.write(to: paths.meta)
+                try? Self.detailsMarkdown(meta).write(
+                    to: paths.details, atomically: true, encoding: .utf8)
+            }
+            if let h = try? FileHandle(forWritingTo: paths.log) {
+                h.seekToEndOfFile()
+                h.write(Data(line.utf8))
+                try? h.close()
+            }
+            DispatchQueue.main.async { self.busy = false }
+        }
     }
 
     private func set(_ id: String, _ state: StepState) {
@@ -617,14 +684,19 @@ enum Uploader {
         var log: String
     }
 
+    /// `source`/`tag` are sent as multipart fields; LifeTrend prefixes the diary note with `tag`.
     static func upload(
-        file: URL, filename: String, url: String, apiKey: String, timeout: TimeInterval
+        file: URL, filename: String, url: String, apiKey: String, timeout: TimeInterval,
+        source: String = "", tag: String = ""
     ) -> Result {
         guard let data = try? Data(contentsOf: file) else {
             return Result(id: nil, log: "нет файла")
         }
+        var fields: [String: String] = [:]
+        if !source.isEmpty { fields["source"] = source }
+        if !tag.isEmpty { fields["tag"] = tag }
         let (body, status, err) = STTClient.post(
-            url: url, key: apiKey, fields: [:], file: data, filename: filename,
+            url: url, key: apiKey, fields: fields, file: data, filename: filename,
             mime: "audio/mpeg", timeout: timeout,
             headers: ["x-api-key": apiKey, "User-Agent": "Mozilla/5.0 DJI-uploader"])
         let text = body.map { String(decoding: $0.prefix(300), as: UTF8.self) } ?? ""

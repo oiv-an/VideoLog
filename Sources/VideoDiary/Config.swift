@@ -16,10 +16,38 @@ struct LifeTrendConfig: Codable {
     var url: String
     var apiKey: String
     var timeoutSec: Double
+    /// Sent as multipart field `source`: lets LifeTrend tell this app apart from the DJI Osmo loader.
+    var source: String
+    /// Sent as multipart field `tag`: LifeTrend puts it at the very start of the diary note.
+    var tag: String
 
     static let defaults = LifeTrendConfig(
         enabled: true, url: "https://lifetrend.ivol.pro/v1/api/dji/audio",
-        apiKey: "", timeoutSec: 300)
+        apiKey: "", timeoutSec: 300, source: "videodiary", tag: "#видеодневник")
+
+    init(
+        enabled: Bool, url: String, apiKey: String, timeoutSec: Double, source: String, tag: String
+    ) {
+        self.enabled = enabled
+        self.url = url
+        self.apiKey = apiKey
+        self.timeoutSec = timeoutSec
+        self.source = source
+        self.tag = tag
+    }
+
+    /// Tolerant decoding: an existing config.json without `source`/`tag` must keep working
+    /// (a throw here would reset the whole AppConfig and wipe the stored API keys).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = LifeTrendConfig.defaults
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? d.url
+        apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? d.apiKey
+        timeoutSec = try c.decodeIfPresent(Double.self, forKey: .timeoutSec) ?? d.timeoutSec
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? d.source
+        tag = try c.decodeIfPresent(String.self, forKey: .tag) ?? d.tag
+    }
 }
 
 /// Timed transcript (subtitles) via LLM proxy (OpenAI-compatible chat with input_audio), e.g. Gemini Flash.

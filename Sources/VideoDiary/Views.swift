@@ -375,6 +375,13 @@ struct HUDView: View {
                     )
                     .frame(width: 44, alignment: .leading)
                     Text(s.title).font(HUD.mono(11)).foregroundColor(HUD.cyan)
+                    if case .failed = s.state, s.id == "upload" || s.id == "subs",
+                        !processor.busy, !capture.isRecording
+                    {
+                        HUDButton(title: "↻ ПОВТОРИТЬ", color: HUD.amber) {
+                            processor.retry(s.id, config: model.config)
+                        }
+                    }
                     if case .failed(let m) = s.state {
                         Text(m).font(HUD.mono(10)).foregroundColor(HUD.red).lineLimit(1)
                     }
@@ -392,19 +399,22 @@ struct HUDView: View {
             }
             if !processor.busy, processor.lastDir != nil {
                 HStack(spacing: 8) {
-                    Text("A/B").font(HUD.mono(10)).foregroundColor(HUD.cyanDim)
+                    Text("ЗВУК A/B").font(HUD.mono(10)).foregroundColor(HUD.cyanDim)
                     HUDButton(
                         title: model.playing == "raw" ? "■ RAW" : "▶ RAW",
                         active: model.playing == "raw"
                     ) {
                         model.play("raw")
                     }
+                    .help("Только звук: исходная дорожка как записана (без обработки)")
                     HUDButton(
                         title: model.playing == "clean" ? "■ CLEAN" : "▶ CLEAN",
                         active: model.playing == "clean"
                     ) {
                         model.play("clean")
                     }
+                    .help(
+                        "Только звук: после шумодава и выравнивания громкости (эта дорожка в mp4)")
                     Spacer()
                     HUDButton(title: "ПАПКА") { model.openFolder() }
                 }

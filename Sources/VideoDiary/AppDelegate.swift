@@ -45,16 +45,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var orbPanel: NSPanel!
     var hudPanel: KeyPanel!
 
-    /// Launch at login (System Settings → General → Login Items). Only from /Applications build.
+    /// Autostart + restart-on-crash is done by the LaunchAgent
+    /// ~/Library/LaunchAgents/pro.ivol.videodiary.plist (installed by build.sh, KeepAlive).
+    /// The old SMAppService login item would start a second copy at login -> remove it.
     private func registerLoginItem() {
-        guard Bundle.main.bundlePath.hasPrefix("/Applications/") else { return }
         let svc = SMAppService.mainApp
-        if svc.status != .enabled {
-            do { try svc.register() } catch { NSLog("VideoDiary login item: \(error)") }
+        if svc.status == .enabled {
+            do { try svc.unregister() } catch {
+                NSLog("VideoDiary login item unregister: \(error)")
+            }
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Single instance: launchd (KeepAlive) + manual `open` must not give two orbs.
+        // Exit code 0 => launchd does not restart this duplicate (SuccessfulExit=false).
+        let me = ProcessInfo.processInfo.processIdentifier
+        if NSRunningApplication.runningApplications(withBundleIdentifier: "pro.ivol.videodiary")
+            .contains(where: { $0.processIdentifier != me && !$0.isTerminated })
+        {
+            exit(0)
+        }
+        ProcessInfo.processInfo.disableAutomaticTermination("VideoDiary always on")
+        ProcessInfo.processInfo.disableSuddenTermination()
         registerLoginItem()
         model.config = ConfigStore.load()
         model.capture = capture
