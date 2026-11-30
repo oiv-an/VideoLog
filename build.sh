@@ -12,9 +12,9 @@ swift build -c release
 BIN=".build/release/VideoDiary"
 APP="build/VideoDiary.app"
 INSTALL="/Applications/VideoDiary.app"
-# Fixed local code-signing identity (Keychain). Same certificate on every build =>
-# macOS keeps camera/mic/location permissions and the login item between rebuilds.
-SIGN_ID="${SIGN_ID:-PuntDevCert}"
+# Same Developer ID as the public releases (release.sh) => macOS keeps camera/mic/location
+# permissions across local rebuilds AND in-app updates from GitHub Releases.
+SIGN_ID="${SIGN_ID:-Developer ID Application: ivan Olyanskiy (DS7F734RRM)}"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -23,8 +23,10 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/models/cb.rnnn "$APP/Contents/Resources/cb.rnnn"
 cp -R Resources/*.lproj "$APP/Contents/Resources/" 2>/dev/null || true
 
-if security find-identity -v -p codesigning | grep -q "\"$SIGN_ID\""; then
-  codesign --force --deep --sign "$SIGN_ID" --identifier pro.ivol.videodiary "$APP"
+if security find-identity -v -p codesigning | grep -qF "\"$SIGN_ID\""; then
+  /usr/bin/timeout -k 5 120 codesign --force --options runtime --timestamp \
+    --entitlements Resources/VideoLog.entitlements \
+    --sign "$SIGN_ID" --identifier pro.ivol.videodiary "$APP"
 else
   echo "WARN: identity '$SIGN_ID' not found, ad-hoc signing (permissions may reset)"
   codesign --force --deep --sign - --identifier pro.ivol.videodiary "$APP"
