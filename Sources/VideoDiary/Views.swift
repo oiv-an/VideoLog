@@ -276,6 +276,7 @@ struct HUDButton: View {
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .background(active ? color : color.opacity(0.08))
                 .overlay(Rectangle().stroke(color.opacity(0.7), lineWidth: 1))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -423,7 +424,13 @@ struct HUDView: View {
                     .font(HUD.mono(11, .bold)).foregroundColor(HUD.amber)
                 }
             }
-            Spacer()
+            .contentShape(Rectangle())
+            .modifier(WindowDrag())
+            // Drag area between title and buttons. The drag gesture is NOT on the buttons:
+            // a parent DragGesture turned a slightly shaky click into a "drag" and ate it.
+            Color.clear.frame(minWidth: 10, maxWidth: .infinity, minHeight: 30)
+                .contentShape(Rectangle())
+                .modifier(WindowDrag())
             VStack(alignment: .trailing, spacing: 2) {
                 Text(
                     context.place.map { "◎ " + $0.title + ($0.source == "ip" ? " (IP)" : "") }
@@ -463,19 +470,23 @@ struct HUDView: View {
             }
             .buttonStyle(.plain)
             .help(T("Настройки (⌘,)", "Settings (⌘,)"))
+            // contentShape: without it only the thin ✕ glyph pixels were clickable
+            // (Ivan: «нажимаю на крестик — не работает», needed 3–4 clicks).
             Button {
                 model.toggleHUD()
             } label: {
                 Image(systemName: "xmark").foregroundColor(
                     capture.isRecording ? HUD.cyanDim : HUD.cyan
                 )
+                .frame(width: 18, height: 18)
                 .padding(6).overlay(Rectangle().stroke(HUD.cyanDim, lineWidth: 1))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)  // Esc closes the recorder
             .disabled(capture.isRecording)
+            .help(T("Закрыть (Esc)", "Close (Esc)"))
         }
-        .contentShape(Rectangle())
-        .modifier(WindowDrag())
     }
 
     private var overlayText: some View {

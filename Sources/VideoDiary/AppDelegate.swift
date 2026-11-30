@@ -288,7 +288,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hudPanel.isOpaque = false
         hudPanel.backgroundColor = .clear
         hudPanel.hasShadow = true
-        hudPanel.isMovableByWindowBackground = true
+        // false: with true AppKit may take a mouse-down on SwiftUI buttons as the start of a
+        // window drag and swallow the click (✕ needed several clicks). The header has its own
+        // drag (WindowDrag).
+        hudPanel.isMovableByWindowBackground = false
         hudPanel.minSize = NSSize(width: 620, height: 540)
         let host = FirstClickHostingView(
             rootView: HUDView().environmentObject(model)
