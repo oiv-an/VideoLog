@@ -348,6 +348,14 @@ struct HUDView: View {
                     .font(HUD.mono(9)).foregroundColor(HUD.cyanDim)
             }
             Button {
+                model.openSettings()
+            } label: {
+                Image(systemName: "gearshape").foregroundColor(HUD.cyan)
+                    .padding(6).overlay(Rectangle().stroke(HUD.cyanDim, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help(T("Настройки (⌘,)", "Settings (⌘,)"))
+            Button {
                 model.toggleHUD()
             } label: {
                 Image(systemName: "xmark").foregroundColor(
@@ -405,6 +413,7 @@ struct HUDView: View {
                 DevicePicker(
                     label: "MIC", icon: "mic", items: capture.mics,
                     selection: $capture.micID, disabled: capture.isRecording)
+                cropButtons
             }
             Spacer()
             Button {
@@ -426,6 +435,23 @@ struct HUDView: View {
             .disabled(!capture.isRunning || (processor.busy && !capture.isRecording))
             .help(T("Пробел — старт/стоп записи", "Space — start/stop recording"))
         }
+    }
+
+    /// Quick frame switch right in the recorder: 16:9 / 1:1 / 9:16 (saved to settings).
+    private var cropButtons: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "crop").foregroundColor(HUD.cyan).frame(width: 16)
+            Text(T("КАДР", "FRAME")).font(HUD.mono(10)).foregroundColor(HUD.cyanDim)
+                .frame(width: 34, alignment: .leading)
+            ForEach(FrameCrop.allCases) { f in
+                HUDButton(title: f.label, active: model.config.frame == f.rawValue) {
+                    model.setFrame(f)
+                }
+                .help(f.title)
+            }
+        }
+        .disabled(capture.isRecording)
+        .opacity(capture.isRecording ? 0.5 : 1)
     }
 
     private var pipeline: some View {

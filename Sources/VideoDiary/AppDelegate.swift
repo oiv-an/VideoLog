@@ -323,6 +323,15 @@ final class AppModel: ObservableObject {
     var recordNumber: Int { todayCount + 1 }
     var toggleHUD: () -> Void = {}
     var openSettings: () -> Void = {}
+
+    /// Frame crop chosen from the recorder buttons: persists to config.json and re-picks the
+    /// camera format for the new aspect (only while not recording).
+    func setFrame(_ f: FrameCrop) {
+        guard capture?.isRecording != true, config.frame != f.rawValue else { return }
+        config.frame = f.rawValue
+        ConfigStore.save(config)
+        capture?.setTargetRatio(f.ratio)
+    }
     private var currentPaths: LogPaths?
     private var startDate = Date()
 
