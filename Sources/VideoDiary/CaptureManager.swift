@@ -266,14 +266,11 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
             let ch = cw / r
             return ((1 - ch / h) * 2 + (1 - cw / w), cropArea(f))
         }
-        var pick = candidates.max(by: { score($0) < score($1) })
-        if faceOn, let top = pick {
-            let minArea = cropArea(top) * 0.7
-            pick =
-                candidates.filter { cropArea($0) >= minArea }
-                .max(by: { room($0) < room($1) }) ?? top
-        }
-        guard let best = pick else { return }
+        // Face framing does NOT change the format any more: room for moving comes from the
+        // zoom in cropRect() (a 9:16 crop of any format has no vertical slack — Ivan 04:37:
+        // «по вертикали — нет»).
+        _ = room
+        guard let best = candidates.max(by: { score($0) < score($1) }) else { return }
         do {
             try dev.lockForConfiguration()
             dev.activeFormat = best
@@ -297,14 +294,20 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
 
     /// Normalized crop (top-left origin, video coords) for the current aspect: centered, or
     /// following the face (face at 45% of the crop height). Frozen while recording.
+    /// Face framing zoom: crop = 75% of the biggest fitting crop → 25% slack in BOTH axes
+    /// (16:9 → 1440×810, 1:1 → 1164², 9:16 → 810×1440 on the MacBook camera).
+    static let faceZoom: CGFloat = 0.75
+
     func cropRect() -> CGRect {
         if isRecording, let f = frozenCrop { return f }
         let W = max(frameSize.width, 1)
         let H = max(frameSize.height, 1)
-        let cw = min(W, H * targetRatio)
+        let zoom: CGFloat = faceFraming ? Self.faceZoom : 1
+        let cw = min(W, H * targetRatio) * zoom
         let ch = cw / targetRatio
         let c = faceFraming ? (faceCenter ?? CGPoint(x: 0.5, y: 0.5)) : CGPoint(x: 0.5, y: 0.5)
-        let headroom: CGFloat = faceFraming && faceCenter != nil ? 0.45 : 0.5
+        // Face slightly above the middle of the crop (natural headroom).
+        let headroom: CGFloat = faceFraming && faceCenter != nil ? 0.42 : 0.5
         let x = min(max(c.x * W - cw / 2, 0), W - cw)
         let y = min(max(c.y * H - ch * headroom, 0), H - ch)
         return CGRect(x: x / W, y: y / H, width: cw / W, height: ch / H)
