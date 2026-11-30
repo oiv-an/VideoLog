@@ -316,7 +316,7 @@ struct HUDView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            header
+            header.fixedSize(horizontal: false, vertical: true)  // header never grows in height
             // Preview has the same aspect as the output crop (WYSIWYG): the layer fills
             // (aspectFill) = exactly the centered crop ffmpeg makes.
             ZStack {
@@ -429,7 +429,9 @@ struct HUDView: View {
             .modifier(WindowDrag())
             // Drag area between title and buttons. The drag gesture is NOT on the buttons:
             // a parent DragGesture turned a slightly shaky click into a "drag" and ate it.
-            Color.clear.frame(minWidth: 10, maxWidth: .infinity, minHeight: 30)
+            // Spacer (NOT Color.clear): Color is greedy vertically too — in 1.0.11/1.0.12 it
+            // blew the header up to fill the whole window (huge empty frame, Ivan 06:27/06:30).
+            Spacer(minLength: 10).frame(height: 30)
                 .contentShape(Rectangle())
                 .modifier(WindowDrag())
             VStack(alignment: .trailing, spacing: 2) {
