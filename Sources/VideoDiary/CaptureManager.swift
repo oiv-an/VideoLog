@@ -207,6 +207,11 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
                 self.session.commitConfiguration()
                 self.applyInputsSync()
                 if !self.session.isRunning { self.session.startRunning() }
+                // Re-apply the format for the CURRENT frame (1:1 / 9:16) on every open and sync
+                // frameSize with the real camera format. Before: frameSize stayed at the default
+                // 1920×1080 while the camera ran 1552×1552 → face-crop preview (.resize) was
+                // stretched until the user switched frames (Ivan 06:48).
+                if let dev = self.videoInput?.device { self.selectBestFormat(dev) }
                 DispatchQueue.main.async {
                     self.isRunning = true
                     self.startMeter()
