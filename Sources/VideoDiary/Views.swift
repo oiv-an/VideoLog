@@ -353,6 +353,7 @@ struct HUDView: View {
         .background(HUD.bg)
         .overlay(CornerBrackets(len: 26).stroke(HUD.cyan.opacity(0.8), lineWidth: 2))
         .overlay(Rectangle().stroke(HUD.cyanDim, lineWidth: 1))
+        .focusEffectDisabled()  // no blue focus ring on the header buttons
         .onAppear {
             withAnimation(.easeInOut(duration: 0.6).repeatForever()) { blink = true }
             ffmpeg.refresh(model.config.ffmpegPath)

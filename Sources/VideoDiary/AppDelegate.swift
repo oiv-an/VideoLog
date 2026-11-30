@@ -293,13 +293,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // drag (WindowDrag).
         hudPanel.isMovableByWindowBackground = false
         hudPanel.minSize = NSSize(width: 620, height: 540)
+        // Default sizingOptions are REQUIRED here: they cap the window at the SwiftUI content
+        // size. With `sizingOptions = []` (v1.0.9–1.0.11) the borderless window grew to its old
+        // autosaved size → huge semi-transparent frame around the recorder (Ivan, 06:27).
+        // The lag fix is CaptureMeter (meter/timer no longer re-render the whole HUD).
         let host = FirstClickHostingView(
             rootView: HUDView().environmentObject(model)
                 .environmentObject(capture).environmentObject(processor)
                 .environmentObject(context))
-        // No SwiftUI-driven window min/max size: re-measuring the whole HUD on every update
-        // ate the main thread (sample 2026-11-30). minSize is set explicitly above.
-        host.sizingOptions = []
         hudPanel.contentView = host
         hudPanel.setFrameAutosaveName("VideoDiaryHUD")
         if !hudPanel.setFrameUsingName("VideoDiaryHUD") { hudPanel.center() }
