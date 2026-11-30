@@ -234,6 +234,7 @@ struct HUDView: View {
     @EnvironmentObject var context: ContextService
     @State private var blink = false
     @ObservedObject private var ffmpeg = FFmpeg.shared
+    @ObservedObject private var updater = Updater.shared
 
     var body: some View {
         VStack(spacing: 10) {
@@ -348,11 +349,33 @@ struct HUDView: View {
                 Text(context.weather.map { "☁ " + $0.short } ?? "PANDORA · RDA LINK")
                     .font(HUD.mono(9)).foregroundColor(HUD.cyanDim)
             }
+            if let v = updater.availableVersion {
+                Button {
+                    updater.openAvailable()
+                } label: {
+                    Text(T("ОБНОВИТЬ ", "UPDATE ") + v).font(HUD.mono(10, .bold))
+                        .foregroundColor(HUD.bg)
+                        .padding(.horizontal, 8).padding(.vertical, 6)
+                        .background(HUD.amber)
+                }
+                .buttonStyle(.plain)
+                .help(T("Доступна новая версия — открыть обновление", "New version available"))
+            }
+            Button {
+                updater.check(userInitiated: true)
+            } label: {
+                Image(systemName: "arrow.triangle.2.circlepath").foregroundColor(HUD.cyan)
+                    .padding(6).overlay(Rectangle().stroke(HUD.cyanDim, lineWidth: 1))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(T("Проверить обновления", "Check for updates"))
             Button {
                 model.openSettings()
             } label: {
                 Image(systemName: "gearshape").foregroundColor(HUD.cyan)
                     .padding(6).overlay(Rectangle().stroke(HUD.cyanDim, lineWidth: 1))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(T("Настройки (⌘,)", "Settings (⌘,)"))

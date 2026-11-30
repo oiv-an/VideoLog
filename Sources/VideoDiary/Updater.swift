@@ -8,8 +8,11 @@ import Foundation
 ///   script swaps the .app in place and relaunches (via launchd if our LaunchAgent is loaded).
 /// - Never interrupts a recording or processing: install waits until the app is idle.
 @MainActor
-final class Updater: NSObject {
+final class Updater: NSObject, ObservableObject {
     static let shared = Updater()
+    /// Newer version on GitHub (drives the «UPDATE x.y.z» button in the recorder header).
+    @Published private(set) var availableVersion: String?
+    @Published private(set) var checking = false
 
     /// Public repo (Ivan, 2026-11-30: GitHub repo name `VideoLog`).
     static let repo = "oiv-an/VideoLog"
@@ -38,22 +41,40 @@ final class Updater: NSObject {
 
     /// Returns true when the app is recording/processing (update must wait).
     var isBusy: () -> Bool = { false }
-    private(set) var available: Release?
+    private(set) var available: Release? {
+        didSet { availableVersion = available?.version }
+    }
     private var timer: Timer?
     private var window: UpdateWindowController?
-    private var checking = false
 
     nonisolated static var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
+    /// Header button: show the update window for the known release, or check now.
+    func openAvailable() {
+        if let r = available { showWindow(for: r) } else { check(userInitiated: true) }
+    }
+
     func start() {
+        // Quiet check right after launch (header button appears if a newer release exists),
+        // the once-a-day popup logic stays in checkIfDue.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.checkSilently() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkIfDue() }
         let t = Timer(timeInterval: 60 * 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkIfDue() }
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+    }
+
+    /// Only updates `available` (no windows, no alerts).
+    private func checkSilently() {
+        Task {
+            if let r = try? await Self.fetchLatest() {
+                available = Self.isNewer(r.version, than: Self.currentVersion) ? r : nil
+            }
+        }
     }
 
     private func checkIfDue() {

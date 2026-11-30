@@ -9,6 +9,12 @@ final class KeyPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
+/// HUD content: the first click on an inactive panel goes straight to the button
+/// (no "click once to focus, click again to press").
+final class FirstClickHostingView<V: View>: NSHostingView<V> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// Hosting view for the orb: native drag (window follows the cursor exactly) + click to toggle.
 /// SwiftUI gestures are not used here because they lose the window when the cursor outruns it.
 final class OrbHostingView<V: View>: NSHostingView<V> {
@@ -282,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hudPanel.hasShadow = true
         hudPanel.isMovableByWindowBackground = true
         hudPanel.minSize = NSSize(width: 620, height: 540)
-        hudPanel.contentView = NSHostingView(
+        hudPanel.contentView = FirstClickHostingView(
             rootView: HUDView().environmentObject(model)
                 .environmentObject(capture).environmentObject(processor)
                 .environmentObject(context))

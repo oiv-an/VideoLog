@@ -11,6 +11,8 @@ final class SettingsModel: ObservableObject {
     @Published var progress: Double = 0
     @Published var progressText = ""
     @Published var refreshTick = 0  // re-render model rows after downloads
+    @Published var subsModels: (audio: [String], other: [String]) = ([], [])
+    @Published var subsStatus = ""
     var onSave: (AppConfig) -> Void = { _ in }
     private var downloadTask: Task<Void, Never>?
 
@@ -32,6 +34,30 @@ final class SettingsModel: ObservableObject {
                 } else {
                     self.serverModels = []
                     self.serverStatus = T("✗ Сервер недоступен", "✗ Server not reachable")
+                }
+            }
+        }
+    }
+
+    /// Models of the subtitles provider (chat/completions base + /models).
+    func loadSubtitleModels() {
+        let sc = cfg.subtitles
+        guard !sc.url.isEmpty else { return }
+        subsStatus = T("Загружаю список моделей…", "Loading models…")
+        DispatchQueue.global().async {
+            let r = ModelCatalog.fetch(
+                base: ModelCatalog.chatBase(sc.url), key: sc.apiKey, timeout: 10)
+            DispatchQueue.main.async {
+                if let list = r.models {
+                    self.subsModels = ModelCatalog.audioChatModels(list)
+                    self.subsStatus = T(
+                        "Моделей: \(list.count), с аудио: \(self.subsModels.audio.count)",
+                        "Models: \(list.count), audio-capable: \(self.subsModels.audio.count)")
+                } else {
+                    self.subsModels = ([], [])
+                    self.subsStatus =
+                        T("✗ Список моделей недоступен", "✗ Model list unavailable")
+                        + (r.status > 0 ? " (HTTP \(r.status))" : "")
                 }
             }
         }
@@ -198,10 +224,13 @@ struct SettingsView: View {
                         "Ключ (для VoiceCapture — любой / пусто)",
                         "API key (VoiceCapture: any / empty)"),
                     text: $s.cfg.transcription.serverKey)
-                TextField(
-                    T("Модель на сервере (пусто = авто)", "Server model (empty = auto)"),
+                ModelField(
+                    title: T("Модель на сервере (пусто = авто)", "Server model (empty = auto)"),
                     text: $s.cfg.transcription.serverModel,
-                    prompt: Text("gigaam-v4 / whisper-1"))
+                    prompt: "gigaam-v4 / whisper-1",
+                    groups: [(T("Распознавание речи", "Speech-to-text"), s.serverModels)],
+                    allowAuto: true,
+                    onOpen: { if s.serverModels.isEmpty { s.checkServer() } })
                 HStack {
                     Button(T("Проверить сервер", "Check server")) { s.checkServer() }
                     Text(s.serverStatus).font(.caption).foregroundColor(.secondary).lineLimit(2)
@@ -317,9 +346,22 @@ struct SettingsView: View {
                 TextField(
                     T("URL chat/completions", "chat/completions URL"), text: $s.cfg.subtitles.url)
                 SecureField(T("Ключ", "API key"), text: $s.cfg.subtitles.apiKey)
-                TextField(
-                    T("Модель (принимает аудио)", "Model (audio input)"),
-                    text: $s.cfg.subtitles.model)
+                ModelField(
+                    title: T("Модель (принимает аудио)", "Model (audio input)"),
+                    text: $s.cfg.subtitles.model,
+                    prompt: "gemini-3.8-flash",
+                    groups: [
+                        (T("Принимают аудио", "Accept audio"), s.subsModels.audio),
+                        (T("Остальные", "Other"), s.subsModels.other),
+                    ],
+                    allowAuto: false,
+                    onOpen: { if s.subsModels.audio.isEmpty { s.loadSubtitleModels() } })
+                HStack {
+                    Button(T("Обновить список моделей", "Refresh model list")) {
+                        s.loadSubtitleModels()
+                    }
+                    Text(s.subsStatus).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                }
             }
         }
     }
@@ -399,6 +441,53 @@ extension Notification.Name {
     static let showSettings = Notification.Name("VideoLogShowSettings")
 }
 
+/// Model id: free text + dropdown with the models the provider reports.
+struct ModelField: View {
+    let title: String
+    @Binding var text: String
+    let prompt: String
+    let groups: [(String, [String])]
+    let allowAuto: Bool
+    let onOpen: () -> Void
+
+    var body: some View {
+        HStack {
+            TextField(title, text: $text, prompt: Text(prompt))
+            Menu {
+                if allowAuto {
+                    Button(T("Авто", "Auto")) { text = "" }
+                    Divider()
+                }
+                let filled = groups.filter { !$0.1.isEmpty }
+                if filled.isEmpty {
+                    Text(T("Список пуст — проверьте URL и ключ", "Empty — check URL and key"))
+                }
+                ForEach(filled.indices, id: \.self) { i in
+                    Section(filled[i].0) {
+                        ForEach(filled[i].1, id: \.self) { id in
+                            Button {
+                                text = id
+                            } label: {
+                                if id == text {
+                                    Label(id, systemImage: "checkmark")
+                                } else {
+                                    Text(id)
+                                }
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "chevron.down.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(T("Выбрать из моделей провайдера", "Pick from the provider's models"))
+        }
+        .onAppear(perform: onOpen)
+    }
+}
+
 /// Hosts SwiftUI windows (settings, wizard) as normal titled windows.
 final class WindowHost: NSObject, NSWindowDelegate {
     private(set) var window: NSWindow?
@@ -409,6 +498,7 @@ final class WindowHost: NSObject, NSWindowDelegate {
             window.contentView = NSHostingView(rootView: view)
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
+            window.orderFrontRegardless()
             return
         }
         let w = NSWindow(
@@ -417,12 +507,17 @@ final class WindowHost: NSObject, NSWindowDelegate {
             defer: false)
         w.title = title
         w.isReleasedWhenClosed = false
+        // The recorder HUD is a .floating panel: a normal window would open BEHIND it
+        // (Ivan: «кнопка настроек не реагирует»). Same level + ordered last = on top.
+        w.level = .floating
+        w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         w.delegate = self
         w.contentView = NSHostingView(rootView: view)
         w.center()
         window = w
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
+        w.orderFrontRegardless()
     }
 
     func close() { window?.close() }

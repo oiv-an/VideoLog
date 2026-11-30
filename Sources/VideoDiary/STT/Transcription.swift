@@ -120,6 +120,87 @@ enum LocalModel: String, CaseIterable {
     }
 }
 
+/// One entry of an OpenAI-compatible `GET /v1/models` answer.
+struct RemoteModel {
+    let id: String
+    /// Some providers (prox.ivol.pro, VoidAI…) list supported endpoints; empty = unknown.
+    let endpoints: [String]
+}
+
+/// Model lists for the settings dropdowns (any OpenAI-compatible provider).
+enum ModelCatalog {
+    /// Synchronous (call off the main thread). models = nil when no valid list was returned.
+    static func fetch(base: String, key: String, timeout: TimeInterval = 8)
+        -> (models: [RemoteModel]?, status: Int, error: String)
+    {
+        guard let u = URL(string: base + "/models") else { return (nil, 0, "bad URL") }
+        var req = URLRequest(url: u, timeoutInterval: timeout)
+        if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("VideoLog/\(Updater.currentVersion)", forHTTPHeaderField: "User-Agent")
+        let conf = URLSessionConfiguration.ephemeral
+        conf.timeoutIntervalForRequest = timeout
+        conf.timeoutIntervalForResource = timeout
+        let session = URLSession(configuration: conf)
+        let sem = DispatchSemaphore(value: 0)
+        var out: [RemoteModel]?
+        var status = 0
+        var err = ""
+        session.dataTask(with: req) { d, r, e in
+            status = (r as? HTTPURLResponse)?.statusCode ?? 0
+            err = e?.localizedDescription ?? ""
+            if status == 200, let d,
+                let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                let data = obj["data"] as? [[String: Any]]
+            {
+                out = data.compactMap { m in
+                    (m["id"] as? String).map {
+                        RemoteModel(id: $0, endpoints: m["endpoints"] as? [String] ?? [])
+                    }
+                }
+            }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + timeout + 1)
+        session.finishTasksAndInvalidate()
+        return (out, status, err)
+    }
+
+    /// Speech-to-text models (`/audio/transcriptions`); unknown endpoints → keep.
+    static func transcriptionModels(_ list: [RemoteModel]) -> [String] {
+        list.filter { m in
+            m.endpoints.isEmpty
+                || m.endpoints.contains { $0.contains("audio/transcriptions") }
+        }.map(\.id)
+    }
+
+    /// Chat models split into «accepts audio input» (by name) and the rest.
+    static func audioChatModels(_ list: [RemoteModel]) -> (audio: [String], other: [String]) {
+        let chat = list.filter { m in
+            m.endpoints.isEmpty || m.endpoints.contains { $0.contains("chat/completions") }
+        }.map(\.id)
+        func takesAudio(_ id: String) -> Bool {
+            let s = id.lowercased()
+            if s.contains("image") || s.contains("banana") || s.contains("tts")
+                || s.contains("transcribe") || s.contains("embedding")
+            {
+                return false
+            }
+            return s.contains("gemini") || s.contains("audio") || s.contains("omni")
+                || s.contains("voxtral") || s.contains("gpt-4o") || s.contains("phi-4-multimodal")
+        }
+        return (chat.filter(takesAudio), chat.filter { !takesAudio($0) })
+    }
+
+    /// `https://host/v1/chat/completions` → `https://host/v1` (provider base for /models).
+    static func chatBase(_ url: String) -> String {
+        var s = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasSuffix("/") { s.removeLast() }
+        if s.hasSuffix("/chat/completions") { s.removeLast("/chat/completions".count) }
+        return s
+    }
+}
+
 enum Transcriber {
     // MARK: Server (OpenAI-compatible)
 
@@ -134,32 +215,12 @@ enum Transcriber {
         cfg.serverKey.isEmpty ? "local" : cfg.serverKey
     }
 
-    /// GET /v1/models. nil = server not reachable; [] = reachable, list unknown.
+    /// GET /v1/models, only models that can transcribe audio (when the server tells endpoints).
+    /// nil = server not reachable; [] = reachable, list unknown.
     static func serverModels(_ cfg: TranscriptionConfig, timeout: TimeInterval = 3) -> [String]? {
-        guard let u = URL(string: base(cfg.serverURL) + "/models") else { return nil }
-        var req = URLRequest(url: u, timeoutInterval: timeout)
-        req.setValue("Bearer \(key(cfg))", forHTTPHeaderField: "Authorization")
-        let conf = URLSessionConfiguration.ephemeral
-        conf.timeoutIntervalForRequest = timeout
-        conf.timeoutIntervalForResource = timeout
-        let session = URLSession(configuration: conf)
-        let sem = DispatchSemaphore(value: 0)
-        var out: [String]?
-        session.dataTask(with: req) { d, r, _ in
-            let status = (r as? HTTPURLResponse)?.statusCode ?? 0
-            if status == 200 {
-                let obj = d.flatMap {
-                    try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
-                }
-                out = (obj?["data"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []
-            } else if status > 0 {
-                out = []  // reachable (e.g. no /models endpoint) — still usable
-            }
-            sem.signal()
-        }.resume()
-        _ = sem.wait(timeout: .now() + timeout + 1)
-        session.finishTasksAndInvalidate()
-        return out
+        let r = ModelCatalog.fetch(base: base(cfg.serverURL), key: key(cfg), timeout: timeout)
+        if let list = r.models { return ModelCatalog.transcriptionModels(list) }
+        return r.status > 0 ? [] : nil  // reachable without /models — still usable
     }
 
     static func pickServerModel(_ cfg: TranscriptionConfig, available: [String]) -> String {
