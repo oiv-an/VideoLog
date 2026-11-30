@@ -255,7 +255,8 @@ struct HUDView: View {
             .overlay(Rectangle().stroke(capture.isRecording ? HUD.red : HUD.cyanDim, lineWidth: 1))
             .aspectRatio(FrameCrop.from(model.config.frame).ratio, contentMode: .fit)
             .frame(maxWidth: .infinity, minHeight: 300)
-            .id(model.config.frame)
+            // NO .id(frame) here: recreating AVCaptureVideoPreviewLayer on the main thread while
+            // the capture queue reconfigures the session deadlocks the app. The layer just resizes.
 
             if ffmpeg.path == nil { ffmpegBanner }
             controls

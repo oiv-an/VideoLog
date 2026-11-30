@@ -49,11 +49,12 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
         guard abs(r - targetRatio) > 0.001 else { return }
         targetRatio = r
         guard isRunning, !isRecording else { return }
+        // Device-level lock only (lockForConfiguration inside selectBestFormat). Wrapping this
+        // in session begin/commitConfiguration tears the graph down and the movie output then
+        // waits synchronously for the main thread → deadlock with UI updates (seen 2026-11-30).
         queue.async {
             guard let dev = self.videoInput?.device else { return }
-            self.session.beginConfiguration()
             self.selectBestFormat(dev)
-            self.session.commitConfiguration()
         }
     }
 
