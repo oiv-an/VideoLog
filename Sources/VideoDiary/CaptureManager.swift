@@ -64,6 +64,8 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
         guard abs(r - targetRatio) > 0.001 else { return }
         targetRatio = r
         reselectFormat()
+        // Ivan 05:34: every frame change → align the face again for 15 s, then lock.
+        startFaceAlign()
     }
 
     /// EXPERIMENTAL: keep the face centered inside the crop. Picks a camera format with spare
