@@ -71,9 +71,42 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
     func setFaceFraming(_ on: Bool) {
         guard on != faceFraming else { return }
         faceFraming = on
-        faceOn = on
         faceCenter = nil
+        if on { startFaceAlign() } else { stopFaceAlign() }
         reselectFormat()
+    }
+
+    // Ivan 04:43: align for ~15 s, then FREEZE the frame — no constant tracking (a camera that
+    // follows every move makes an uncomfortable video).
+    static let faceAlignSeconds = 15
+    /// Seconds left of the alignment phase; 0 = frame locked.
+    @Published private(set) var faceAlignLeft = 0
+    private var faceAlignTimer: Timer?
+
+    /// (Re)start the 15 s alignment, then lock. Called on enable, on opening the recorder, and
+    /// from the button when locked.
+    func startFaceAlign() {
+        guard faceFraming, !isRecording else { return }
+        faceAlignTimer?.invalidate()
+        faceAlignLeft = Self.faceAlignSeconds
+        faceOn = true
+        faceAlignTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
+            guard let self else { return t.invalidate() }
+            self.faceAlignLeft -= 1
+            if self.faceAlignLeft <= 0 { self.lockFace() }
+        }
+    }
+
+    /// Freeze the current frame now (stop Vision).
+    func lockFace() {
+        faceAlignTimer?.invalidate()
+        faceAlignTimer = nil
+        faceAlignLeft = 0
+        faceOn = false
+    }
+
+    private func stopFaceAlign() {
+        lockFace()
     }
 
     private func reselectFormat() {
@@ -168,6 +201,8 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
                 DispatchQueue.main.async {
                     self.isRunning = true
                     self.startMeter()
+                    // Recorder opened: align the face once more for 15 s, then lock.
+                    self.startFaceAlign()
                 }
             }
         }
@@ -297,6 +332,10 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
     /// Face framing zoom: crop = 75% of the biggest fitting crop → 25% slack in BOTH axes
     /// (16:9 → 1440×810, 1:1 → 1164², 9:16 → 810×1440 on the MacBook camera).
     static let faceZoom: CGFloat = 0.75
+    /// Free space above the head, fraction of the crop height.
+    static let headTopMargin: CGFloat = 0.12
+    /// Smoothed face box height (normalized to the frame height).
+    private var faceHeight: CGFloat = 0.3
 
     func cropRect() -> CGRect {
         if isRecording, let f = frozenCrop { return f }
@@ -306,10 +345,16 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
         let cw = min(W, H * targetRatio) * zoom
         let ch = cw / targetRatio
         let c = faceFraming ? (faceCenter ?? CGPoint(x: 0.5, y: 0.5)) : CGPoint(x: 0.5, y: 0.5)
-        // Face slightly above the middle of the crop (natural headroom).
-        let headroom: CGFloat = faceFraming && faceCenter != nil ? 0.42 : 0.5
         let x = min(max(c.x * W - cw / 2, 0), W - cw)
-        let y = min(max(c.y * H - ch * headroom, 0), H - ch)
+        var y = (H - ch) / 2
+        if faceFraming, faceCenter != nil {
+            // Anchor by the TOP OF THE HEAD, not the face center (Ivan 04:41: «причёску
+            // съедает»). Vision's face box ≈ brows…chin; hair adds ~55% of its height on top.
+            // Head top sits at `headTopMargin` of the crop height → constant air above the head.
+            let headTop = (c.y - faceHeight / 2 - faceHeight * 0.55) * H
+            y = headTop - ch * Self.headTopMargin
+        }
+        y = min(max(y, 0), H - ch)
         return CGRect(x: x / W, y: y / H, width: cw / W, height: ch / H)
     }
 
@@ -342,12 +387,15 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
         else { return }  // no face: keep the last position (no jumping back)
         // Vision: bottom-left origin → top-left.
         let p = CGPoint(x: face.boundingBox.midX, y: 1 - face.boundingBox.midY)
+        let fh = face.boundingBox.height
         DispatchQueue.main.async {
             guard self.faceOn, !self.isRecording else { return }
             guard let old = self.faceCenter else {
+                self.faceHeight = fh
                 self.faceCenter = p
                 return
             }
+            self.faceHeight += (fh - self.faceHeight) * 0.35
             // Dead zone against jitter, then smooth follow.
             if hypot(p.x - old.x, p.y - old.y) < 0.03 { return }
             self.faceCenter = CGPoint(
@@ -392,6 +440,7 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
     func startRecording(to url: URL, onFinish: @escaping (URL, Error?) -> Void) {
         guard isRunning, !isRecording else { return }
         frozenCrop = cropRect()
+        if faceFraming { lockFace() }
         finishHandler = onFinish
         queue.async {
             self.configureOutputSettings()

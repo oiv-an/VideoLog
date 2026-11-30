@@ -513,21 +513,38 @@ struct HUDView: View {
                 }
                 .help(f.title)
             }
-            HUDButton(
-                title: (capture.faceFraming && capture.faceCenter != nil ? "◉ " : "○ ")
-                    + T("ЛИЦО β", "FACE β"),
-                active: model.config.faceFraming
-            ) {
-                model.setFaceFraming(!model.config.faceFraming)
+            // Off → «○ ЛИЦО β» (enable). Aligning → «◎ ЛИЦО 12» (click = lock now).
+            // Locked → «🔒 ЛИЦО» (click = align again for 15 s). ✕ turns it off.
+            HUDButton(title: faceTitle, active: model.config.faceFraming) {
+                if !model.config.faceFraming {
+                    model.setFaceFraming(true)
+                } else if capture.faceAlignLeft > 0 {
+                    capture.lockFace()
+                } else {
+                    capture.startFaceAlign()
+                }
             }
             .help(
                 T(
-                    "Экспериментально: кадр подстраивается так, чтобы лицо было по центру. Позиция фиксируется в момент старта записи.",
-                    "Experimental: the frame follows your face. The position is locked when recording starts."
+                    "Экспериментально: 15 секунд кадр выравнивается так, чтобы лицо было по центру, потом замирает. Клик по замку — выровнять заново.",
+                    "Experimental: for 15 s the frame centers your face, then it locks. Click the lock to align again."
                 ))
+            if model.config.faceFraming {
+                HUDButton(title: "✕") { model.setFaceFraming(false) }
+                    .help(T("Выключить «лицо по центру»", "Turn face framing off"))
+            }
         }
         .disabled(capture.isRecording)
         .opacity(capture.isRecording ? 0.5 : 1)
+    }
+
+    private var faceTitle: String {
+        if !model.config.faceFraming { return "○ " + T("ЛИЦО β", "FACE β") }
+        if capture.faceAlignLeft > 0 {
+            return (capture.faceCenter != nil ? "◉ " : "◎ ") + T("ЛИЦО ", "FACE ")
+                + "\(capture.faceAlignLeft)"
+        }
+        return "🔒 " + T("ЛИЦО", "FACE")
     }
 
     private var pipeline: some View {
