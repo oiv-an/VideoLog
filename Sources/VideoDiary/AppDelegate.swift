@@ -89,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerLoginItem()
         model.config = ConfigStore.load()
         capture.setTargetRatio(FrameCrop.from(model.config.frame).ratio)
+        capture.setFaceFraming(model.config.faceFraming)
         model.capture = capture
         model.processor = processor
         model.context = context
@@ -129,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func apply(_ cfg: AppConfig) {
         model.config = cfg
         capture.setTargetRatio(FrameCrop.from(cfg.frame).ratio)
+        capture.setFaceFraming(cfg.faceFraming)
         ConfigStore.save(cfg)
         FFmpeg.shared.refresh(cfg.ffmpegPath)
         model.refreshDay()
@@ -338,6 +340,14 @@ final class AppModel: ObservableObject {
         ConfigStore.save(config)
         capture?.setTargetRatio(f.ratio)
     }
+
+    /// EXPERIMENTAL face framing toggle from the recorder.
+    func setFaceFraming(_ on: Bool) {
+        guard capture?.isRecording != true else { return }
+        config.faceFraming = on
+        ConfigStore.save(config)
+        capture?.setFaceFraming(on)
+    }
     private var currentPaths: LogPaths?
     private var startDate = Date()
 
@@ -456,7 +466,11 @@ final class AppModel: ObservableObject {
         let cam = capture.currentCameraName
         let mic = capture.currentMicName
         let crop = FrameCrop.from(config.frame)
-        let info = capture.videoInfo + (crop == .landscape ? "" : " · " + crop.label)
+        // Face framing: crop region is frozen at this moment and passed to the processor.
+        let faceCrop = config.faceFraming ? capture.cropPixels() : nil
+        let info =
+            capture.videoInfo + (crop == .landscape && faceCrop == nil ? "" : " · " + crop.label)
+            + (faceCrop == nil ? "" : " · face")
         let localFmt = DateFormatter()
         localFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
         func dict<T: Encodable>(_ v: T?) -> Any? {
@@ -480,6 +494,7 @@ final class AppModel: ObservableObject {
             ]
             meta["location"] = dict(place)
             meta["weather"] = dict(weather)
+            if let faceCrop { meta["crop"] = faceCrop }
             processor.process(
                 paths: paths, meta: meta, config: self.config, modelPath: self.modelPath)
             self.refreshDay()

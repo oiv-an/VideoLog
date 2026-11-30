@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import Combine
+import Vision
 
 struct DeviceItem: Identifiable, Hashable {
     let id: String
@@ -9,10 +10,24 @@ struct DeviceItem: Identifiable, Hashable {
 
 /// Owns the AVCaptureSession: camera + mic selection, preview, recording to a raw .mov
 /// (H.264 video + uncompressed LPCM audio, so post-processing gets a lossless source).
-final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecordingDelegate {
+final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecordingDelegate,
+    AVCaptureVideoDataOutputSampleBufferDelegate
+{
     let session = AVCaptureSession()
     private let movieOutput = AVCaptureMovieFileOutput()
     private let queue = DispatchQueue(label: "videodiary.capture")
+    /// Frames for face detection (experimental face framing).
+    private let dataOutput = AVCaptureVideoDataOutput()
+    private let visionQueue = DispatchQueue(label: "videodiary.vision", qos: .utility)
+    private var lastVision = Date.distantPast
+    private var faceOn = false  // read on visionQueue; benign race
+    /// Smoothed face center, normalized, top-left origin, in VIDEO (not mirrored) coords.
+    @Published var faceCenter: CGPoint?
+    /// Pixel size of the active camera format (= recorded .mov size).
+    @Published var frameSize = CGSize(width: 1920, height: 1080)
+    @Published private(set) var faceFraming = false
+    /// Crop frozen at record start (recording keeps one static crop).
+    private var frozenCrop: CGRect?
     private var videoInput: AVCaptureDeviceInput?
     private var audioInput: AVCaptureDeviceInput?
     private var meterTimer: Timer?
@@ -48,6 +63,20 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
     func setTargetRatio(_ r: CGFloat) {
         guard abs(r - targetRatio) > 0.001 else { return }
         targetRatio = r
+        reselectFormat()
+    }
+
+    /// EXPERIMENTAL: keep the face centered inside the crop. Picks a camera format with spare
+    /// room (4:3 / 3:4) so the crop can move; Vision finds the face ~4 times per second.
+    func setFaceFraming(_ on: Bool) {
+        guard on != faceFraming else { return }
+        faceFraming = on
+        faceOn = on
+        faceCenter = nil
+        reselectFormat()
+    }
+
+    private func reselectFormat() {
         guard isRunning, !isRecording else { return }
         // Device-level lock only (lockForConfiguration inside selectBestFormat). Wrapping this
         // in session begin/commitConfiguration tears the graph down and the movie output then
@@ -125,6 +154,14 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
                 {
                     self.session.addOutput(self.movieOutput)
                 }
+                // Frames for face detection (experimental face framing). Cheap when off.
+                if !self.session.outputs.contains(self.dataOutput),
+                    self.session.canAddOutput(self.dataOutput)
+                {
+                    self.dataOutput.alwaysDiscardsLateVideoFrames = true
+                    self.dataOutput.setSampleBufferDelegate(self, queue: self.visionQueue)
+                    self.session.addOutput(self.dataOutput)
+                }
                 self.session.commitConfiguration()
                 self.applyInputsSync()
                 if !self.session.isRunning { self.session.startRunning() }
@@ -201,22 +238,42 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
 
     /// Up to 4K, ~30 fps; maximizes the area of the centered crop with `targetRatio`
     /// (tie → closer native aspect, then bigger frame).
+    /// Face framing: among formats giving ≥70% of the best crop, prefer spare room around the
+    /// crop (vertical room counts double: webcams usually cut the head / look down).
     private func selectBestFormat(_ dev: AVCaptureDevice) {
-        let r = targetRatio
+        let r = Double(targetRatio)
         let candidates = dev.formats.filter { f in
             let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
             return d.width <= 3840
                 && f.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 29 }
         }
+        func cropArea(_ f: AVCaptureDevice.Format) -> Double {
+            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            let cw = min(Double(d.width), Double(d.height) * r)
+            return cw * cw / r
+        }
         func score(_ f: AVCaptureDevice.Format) -> (Double, Double, Double) {
             let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
             let w = Double(d.width)
             let h = Double(d.height)
-            let cw = min(w, h * Double(r))
-            let crop = cw * (cw / Double(r))
-            return (crop, -abs(w / h - Double(r)), w * h)
+            return (cropArea(f), -abs(w / h - r), w * h)
         }
-        guard let best = candidates.max(by: { score($0) < score($1) }) else { return }
+        func room(_ f: AVCaptureDevice.Format) -> (Double, Double) {
+            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            let w = Double(d.width)
+            let h = Double(d.height)
+            let cw = min(w, h * r)
+            let ch = cw / r
+            return ((1 - ch / h) * 2 + (1 - cw / w), cropArea(f))
+        }
+        var pick = candidates.max(by: { score($0) < score($1) })
+        if faceOn, let top = pick {
+            let minArea = cropArea(top) * 0.7
+            pick =
+                candidates.filter { cropArea($0) >= minArea }
+                .max(by: { room($0) < room($1) }) ?? top
+        }
+        guard let best = pick else { return }
         do {
             try dev.lockForConfiguration()
             dev.activeFormat = best
@@ -230,7 +287,69 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
             dev.unlockForConfiguration()
         } catch {}
         let d = CMVideoFormatDescriptionGetDimensions(best.formatDescription)
-        DispatchQueue.main.async { self.videoInfo = "\(d.width)×\(d.height) · 30 FPS" }
+        DispatchQueue.main.async {
+            self.videoInfo = "\(d.width)×\(d.height) · 30 FPS"
+            self.frameSize = CGSize(width: Int(d.width), height: Int(d.height))
+        }
+    }
+
+    // MARK: - Face framing (experimental)
+
+    /// Normalized crop (top-left origin, video coords) for the current aspect: centered, or
+    /// following the face (face at 45% of the crop height). Frozen while recording.
+    func cropRect() -> CGRect {
+        if isRecording, let f = frozenCrop { return f }
+        let W = max(frameSize.width, 1)
+        let H = max(frameSize.height, 1)
+        let cw = min(W, H * targetRatio)
+        let ch = cw / targetRatio
+        let c = faceFraming ? (faceCenter ?? CGPoint(x: 0.5, y: 0.5)) : CGPoint(x: 0.5, y: 0.5)
+        let headroom: CGFloat = faceFraming && faceCenter != nil ? 0.45 : 0.5
+        let x = min(max(c.x * W - cw / 2, 0), W - cw)
+        let y = min(max(c.y * H - ch * headroom, 0), H - ch)
+        return CGRect(x: x / W, y: y / H, width: cw / W, height: ch / H)
+    }
+
+    /// Pixel crop for ffmpeg (even numbers), nil when face framing is off.
+    func cropPixels() -> [String: Int]? {
+        guard faceFraming else { return nil }
+        let r = cropRect()
+        func even(_ v: CGFloat) -> Int { Int(v) / 2 * 2 }
+        return [
+            "x": even(r.minX * frameSize.width), "y": even(r.minY * frameSize.height),
+            "w": even(r.width * frameSize.width), "h": even(r.height * frameSize.height),
+        ]
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        guard faceOn, Date().timeIntervalSince(lastVision) >= 0.25,
+            let px = CMSampleBufferGetImageBuffer(sampleBuffer)
+        else { return }
+        lastVision = Date()
+        let req = VNDetectFaceRectanglesRequest()
+        try? VNImageRequestHandler(cvPixelBuffer: px, orientation: .up).perform([req])
+        guard
+            let face = req.results?.max(by: {
+                $0.boundingBox.width * $0.boundingBox.height
+                    < $1.boundingBox.width * $1.boundingBox.height
+            })
+        else { return }  // no face: keep the last position (no jumping back)
+        // Vision: bottom-left origin → top-left.
+        let p = CGPoint(x: face.boundingBox.midX, y: 1 - face.boundingBox.midY)
+        DispatchQueue.main.async {
+            guard self.faceOn, !self.isRecording else { return }
+            guard let old = self.faceCenter else {
+                self.faceCenter = p
+                return
+            }
+            // Dead zone against jitter, then smooth follow.
+            if hypot(p.x - old.x, p.y - old.y) < 0.03 { return }
+            self.faceCenter = CGPoint(
+                x: old.x + (p.x - old.x) * 0.35, y: old.y + (p.y - old.y) * 0.35)
+        }
     }
 
     private func configureOutputSettings() {
@@ -269,6 +388,7 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
 
     func startRecording(to url: URL, onFinish: @escaping (URL, Error?) -> Void) {
         guard isRunning, !isRecording else { return }
+        frozenCrop = cropRect()
         finishHandler = onFinish
         queue.async {
             self.configureOutputSettings()

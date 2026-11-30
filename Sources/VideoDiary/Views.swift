@@ -105,16 +105,53 @@ struct OrbView: View {
 
 struct PreviewView: NSViewRepresentable {
     let session: AVCaptureSession
-    func makeNSView(context: Context) -> NSView {
-        let v = NSView()
-        v.wantsLayer = true
-        let layer = AVCaptureVideoPreviewLayer(session: session)
-        layer.videoGravity = .resizeAspectFill
-        layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        v.layer = layer
-        return v
+    /// Normalized crop (top-left origin, video coords) to show; nil = centered aspect fill.
+    var crop: CGRect? = nil
+
+    func makeNSView(context: Context) -> CropPreviewNSView {
+        CropPreviewNSView(session: session)
     }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ v: CropPreviewNSView, context: Context) {
+        v.crop = crop
+    }
+}
+
+/// Preview layer as a sublayer: centered aspect fill, or (face framing) the exact crop region
+/// scaled to fill the view — the same region ffmpeg cuts out later.
+final class CropPreviewNSView: NSView {
+    let preview: AVCaptureVideoPreviewLayer
+    var crop: CGRect? {
+        didSet { if crop != oldValue { needsLayout = true } }
+    }
+
+    init(session: AVCaptureSession) {
+        preview = AVCaptureVideoPreviewLayer(session: session)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.addSublayer(preview)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.35)
+        if let c = crop, c.width > 0, c.height > 0 {
+            preview.videoGravity = .resize
+            let W = bounds.width / c.width
+            let H = bounds.height / c.height
+            // Preview of the built-in camera is mirrored; layer coords are bottom-left.
+            let mirrored = preview.connection?.isVideoMirrored ?? true
+            let x = mirrored ? -(1 - c.maxX) * W : -c.minX * W
+            let y = -(1 - c.maxY) * H
+            preview.frame = CGRect(x: x, y: y, width: W, height: H)
+        } else {
+            preview.videoGravity = .resizeAspectFill
+            preview.frame = bounds
+        }
+        CATransaction.commit()
+    }
 }
 
 // MARK: - HUD decoration
@@ -242,8 +279,11 @@ struct HUDView: View {
             // Preview has the same aspect as the output crop (WYSIWYG): the layer fills
             // (aspectFill) = exactly the centered crop ffmpeg makes.
             ZStack {
-                PreviewView(session: capture.session)
-                    .background(Color.black)
+                PreviewView(
+                    session: capture.session,
+                    crop: capture.faceFraming ? capture.cropRect() : nil
+                )
+                .background(Color.black)
                 Scanlines()
                 Reticle()
                 CornerBrackets().stroke(HUD.cyan, lineWidth: 2).padding(10)
@@ -473,6 +513,18 @@ struct HUDView: View {
                 }
                 .help(f.title)
             }
+            HUDButton(
+                title: (capture.faceFraming && capture.faceCenter != nil ? "◉ " : "○ ")
+                    + T("ЛИЦО β", "FACE β"),
+                active: model.config.faceFraming
+            ) {
+                model.setFaceFraming(!model.config.faceFraming)
+            }
+            .help(
+                T(
+                    "Экспериментально: кадр подстраивается так, чтобы лицо было по центру. Позиция фиксируется в момент старта записи.",
+                    "Experimental: the frame follows your face. The position is locked when recording starts."
+                ))
         }
         .disabled(capture.isRecording)
         .opacity(capture.isRecording ? 0.5 : 1)

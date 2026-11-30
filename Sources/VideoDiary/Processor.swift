@@ -125,8 +125,14 @@ final class Processor: ObservableObject {
             // 3. Final mp4 + clean audio in AAC. Landscape: original video stream (copy, no
             //    re-encode). Square / vertical: centered crop, hardware H.264 re-encode.
             let audioForVideo = cleanOK ? paths.audioClean.path : paths.audioRaw.path
+            // Face framing (experimental): exact pixel crop frozen at record start.
+            let faceCrop: String? = (meta["crop"] as? [String: Int]).flatMap { c in
+                guard let w = c["w"], let h = c["h"], let x = c["x"], let y = c["y"], w > 0, h > 0
+                else { return nil }
+                return "crop=\(w):\(h):\(x):\(y)"
+            }
             let videoCodec: [String] =
-                FrameCrop.from(config.frame).ffmpegCrop.map {
+                (faceCrop ?? FrameCrop.from(config.frame).ffmpegCrop).map {
                     ["-vf", $0, "-c:v", "h264_videotoolbox", "-b:v", "12M", "-tag:v", "avc1"]
                 } ?? ["-c:v", "copy"]
             let videoOK =

@@ -75,6 +75,8 @@ struct AppConfig: Codable {
     var transcription: TranscriptionConfig = .defaults
     /// Output framing: "landscape" (full 16:9 frame, stream copy) | "square" | "vertical" (center crop).
     var frame: String = FrameCrop.landscape.rawValue
+    /// EXPERIMENTAL: crop follows the face (Vision), position locked at record start.
+    var faceFraming: Bool = false
     /// First-run wizard finished. Existing configs (Ivan) count as done.
     var setupDone: Bool = false
     /// Start at login (+ restart after crash) via the bundled LaunchAgent.
@@ -142,6 +144,7 @@ struct AppConfig: Codable {
         setupDone = try c.decodeIfPresent(Bool.self, forKey: .setupDone) ?? true
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? true
         frame = try c.decodeIfPresent(String.self, forKey: .frame) ?? FrameCrop.landscape.rawValue
+        faceFraming = try c.decodeIfPresent(Bool.self, forKey: .faceFraming) ?? false
     }
 }
 

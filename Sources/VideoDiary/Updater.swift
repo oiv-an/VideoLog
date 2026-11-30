@@ -141,9 +141,42 @@ final class Updater: NSObject, ObservableObject {
                 T("В релизе \(tag) нет архива", "Release \(tag) has no archive"))
         }
         let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        let latestNotes = json["body"] as? String ?? ""
+        let notes = (try? await changesSince(currentVersion)) ?? latestNotes
         return Release(
-            version: version, tag: tag, notes: json["body"] as? String ?? "",
+            version: version, tag: tag, notes: notes.isEmpty ? latestNotes : notes,
             assetURL: assetURL, pageURL: page)
+    }
+
+    /// Notes of EVERY release newer than `installed`, newest first, each under its own
+    /// "## x.y.z" heading — a user who skipped many versions sees all changes at once.
+    static func changesSince(_ installed: String) async throws -> String {
+        var request = URLRequest(
+            url: URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=100")!)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("VideoLog/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 20
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+            let list = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        else { return "" }
+        let items: [(String, String)] = list.compactMap { r in
+            guard r["draft"] as? Bool != true, r["prerelease"] as? Bool != true,
+                let tag = r["tag_name"] as? String
+            else { return nil }
+            let v = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+            guard isNewer(v, than: installed) else { return nil }
+            return (v, (r["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        .sorted { isNewer($0.0, than: $1.0) }
+        guard !items.isEmpty else { return "" }
+        let header =
+            items.count > 1
+            ? T(
+                "Изменения с вашей версии \(installed) (\(items.count) обновлений):\n\n",
+                "Changes since your version \(installed) (\(items.count) updates):\n\n") : ""
+        return header
+            + items.map { "## \($0.0)\n\n\($0.1.isEmpty ? "—" : $0.1)" }.joined(separator: "\n\n")
     }
 
     static func isNewer(_ a: String, than b: String) -> Bool {
