@@ -697,6 +697,13 @@ struct HUDView: View {
                 .lineLimit(1).truncationMode(.middle)
             Spacer()
             Text("SPACE = REC/STOP").font(HUD.mono(9)).foregroundColor(HUD.cyanDim)
+            // Barely visible app version (Ivan: «чтобы еле-еле видно было»).
+            Text(
+                "v"
+                    + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+                        as? String ?? "?")
+            )
+            .font(HUD.mono(8)).foregroundColor(HUD.cyan.opacity(0.22))
         }
     }
 
