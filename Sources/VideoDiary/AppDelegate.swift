@@ -290,10 +290,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hudPanel.hasShadow = true
         hudPanel.isMovableByWindowBackground = true
         hudPanel.minSize = NSSize(width: 620, height: 540)
-        hudPanel.contentView = FirstClickHostingView(
+        let host = FirstClickHostingView(
             rootView: HUDView().environmentObject(model)
                 .environmentObject(capture).environmentObject(processor)
                 .environmentObject(context))
+        // No SwiftUI-driven window min/max size: re-measuring the whole HUD on every update
+        // ate the main thread (sample 2026-11-30). minSize is set explicitly above.
+        host.sizingOptions = []
+        hudPanel.contentView = host
         hudPanel.setFrameAutosaveName("VideoDiaryHUD")
         if !hudPanel.setFrameUsingName("VideoDiaryHUD") { hudPanel.center() }
         clamp(hudPanel)

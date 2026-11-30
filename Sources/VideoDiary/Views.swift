@@ -71,8 +71,7 @@ struct OrbView: View {
             if capture.isRecording {
                 VStack(spacing: 1) {
                     Circle().fill(HUD.red).frame(width: 10, height: 10)
-                    Text(fmtTime(capture.elapsed).dropFirst(3)).font(HUD.mono(10, .bold))
-                        .foregroundColor(HUD.red)
+                    ElapsedText(meter: capture.meter, short: true, size: 10)
                 }
             } else if processor.busy {
                 Text("PROC").font(HUD.mono(10, .bold)).foregroundColor(HUD.amber)
@@ -207,9 +206,22 @@ struct Reticle: View {
     }
 }
 
-struct LevelMeter: View {
-    var level: Float
+/// Record timer: observes only CaptureMeter, so a tick redraws just this text.
+struct ElapsedText: View {
+    @ObservedObject var meter: CaptureMeter
+    var short = false
+    var size: CGFloat = 14
     var body: some View {
+        let t = fmtTime(meter.elapsed)
+        Text(short ? String(t.dropFirst(3)) : "REC  " + t).font(HUD.mono(size, .bold))
+            .foregroundColor(HUD.red)
+    }
+}
+
+struct LevelMeter: View {
+    @ObservedObject var meter: CaptureMeter
+    var body: some View {
+        let level = meter.level
         HStack(spacing: 2) {
             ForEach(0..<24, id: \.self) { i in
                 let on = Float(i) / 24 < level
@@ -447,8 +459,7 @@ struct HUDView: View {
                 if capture.isRecording {
                     HStack(spacing: 6) {
                         Circle().fill(HUD.red).frame(width: 10, height: 10).opacity(blink ? 1 : 0.2)
-                        Text("REC  " + fmtTime(capture.elapsed)).font(HUD.mono(14, .bold))
-                            .foregroundColor(HUD.red)
+                        ElapsedText(meter: capture.meter)
                     }
                 } else {
                     Text("STANDBY").font(HUD.mono(12, .bold)).foregroundColor(HUD.cyan)
@@ -457,7 +468,7 @@ struct HUDView: View {
             Spacer()
             HStack {
                 Text("AUDIO").font(HUD.mono(9)).foregroundColor(HUD.cyanDim)
-                LevelMeter(level: capture.level)
+                LevelMeter(meter: capture.meter)
                 Spacer()
                 if let e = capture.error {
                     Text(e).font(HUD.mono(10)).foregroundColor(HUD.red).lineLimit(2)

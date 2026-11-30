@@ -496,9 +496,15 @@ final class WindowHost: NSObject, NSWindowDelegate {
     private(set) var window: NSWindow?
     var onClose: () -> Void = {}
 
+    private func host<V: View>(_ view: V) -> NSHostingView<V> {
+        let h = NSHostingView(rootView: view)
+        h.sizingOptions = []  // no constant window min-size re-measurement (UI lag)
+        return h
+    }
+
     func show<V: View>(title: String, size: NSSize, view: V) {
         if let window {
-            window.contentView = NSHostingView(rootView: view)
+            window.contentView = host(view)
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             window.orderFrontRegardless()
@@ -515,7 +521,8 @@ final class WindowHost: NSObject, NSWindowDelegate {
         w.level = .floating
         w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         w.delegate = self
-        w.contentView = NSHostingView(rootView: view)
+        w.contentView = host(view)
+        w.minSize = NSSize(width: 560, height: 480)
         w.center()
         window = w
         NSApp.activate(ignoringOtherApps: true)

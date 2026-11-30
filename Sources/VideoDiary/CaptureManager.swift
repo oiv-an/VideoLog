@@ -8,6 +8,14 @@ struct DeviceItem: Identifiable, Hashable {
     let name: String
 }
 
+/// High-frequency values (mic level 20 Hz, record timer) live in their own object so they redraw
+/// only the meter / timer, not the whole HUD. Whole-HUD redraws 20×/s (with window min/max size
+/// re-measurement) starved the main thread: clicks on ✕ / settings needed several tries.
+final class CaptureMeter: ObservableObject {
+    @Published var level: Float = 0  // 0...1 mic level for the meter
+    @Published var elapsed: TimeInterval = 0
+}
+
 /// Owns the AVCaptureSession: camera + mic selection, preview, recording to a raw .mov
 /// (H.264 video + uncompressed LPCM audio, so post-processing gets a lossless source).
 final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecordingDelegate,
@@ -51,8 +59,7 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
     }
     @Published var isRunning = false
     @Published var isRecording = false
-    @Published var elapsed: TimeInterval = 0
-    @Published var level: Float = 0  // 0...1 mic level for the meter
+    let meter = CaptureMeter()
     @Published var videoInfo: String = ""
     @Published var error: String?
     /// Output aspect (width / height) from settings: the camera format is chosen to give the
@@ -217,7 +224,7 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
             if self.session.isRunning { self.session.stopRunning() }
             DispatchQueue.main.async {
                 self.isRunning = false
-                self.level = 0
+                self.meter.level = 0
             }
         }
     }
@@ -433,7 +440,12 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
             let db = ch.map(\.averagePowerLevel).max() ?? -160
             // -60 dB..0 dB -> 0..1, smoothed
             let v = max(0, min(1, (db + 60) / 60))
-            self.level = self.level * 0.6 + v * 0.4
+            let old = self.meter.level
+            let new = old * 0.6 + v * 0.4
+            // 24 bars: skip invisible changes (no redraw at all in silence)
+            if Int(new * 24) != Int(old * 24) || (new == 0) != (old == 0) {
+                self.meter.level = new
+            }
         }
     }
 
@@ -450,10 +462,12 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
         }
         isRecording = true
         startedAt = Date()
-        elapsed = 0
+        meter.elapsed = 0
         tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self, let s = self.startedAt else { return }
-            self.elapsed = Date().timeIntervalSince(s)
+            let e = Date().timeIntervalSince(s)
+            // the timer shows whole seconds → publish only when the second changes
+            if Int(e) != Int(self.meter.elapsed) { self.meter.elapsed = e }
         }
     }
 
