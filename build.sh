@@ -21,6 +21,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/VideoDiary"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/models/cb.rnnn "$APP/Contents/Resources/cb.rnnn"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp -R Resources/*.lproj "$APP/Contents/Resources/" 2>/dev/null || true
 
 if security find-identity -v -p codesigning | grep -qF "\"$SIGN_ID\""; then

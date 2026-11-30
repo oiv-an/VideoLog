@@ -1,4 +1,11 @@
-# VideoLog
+<p align="center"><img src="Resources/icon/AppIcon-1024.png" width="160" alt="VideoLog icon"></p>
+
+<h1 align="center">VideoLog</h1>
+
+<p align="center">
+  <a href="https://github.com/oiv-an/VideoLog/releases/latest/download/VideoLog.dmg"><b>⬇ Download VideoLog for macOS (DMG)</b></a><br>
+  <sub>Apple Silicon · macOS 15+ · signed &amp; notarized by Apple · free, MIT</sub>
+</p>
 
 A one-button video diary for macOS. A small orb sits on the right edge of your screen. Click it, press **Record**, talk, press **Stop**. VideoLog does the rest:
 
@@ -17,13 +24,21 @@ Everything runs on your Mac. Nothing goes to the internet unless you turn it on 
 - macOS 15 or newer, Apple Silicon.
 - FFmpeg. VideoLog can download it for you (one button on first run), or you can use Homebrew (`brew install ffmpeg`) or point to your own binary.
 
-## Install
+## Install (no build needed)
 
-1. Download `VideoLog-<version>.dmg` from [Releases](../../releases/latest).
-2. Drag **VideoLog** to **Applications** and open it.
-3. The setup wizard asks for a save folder, camera/microphone access, installs FFmpeg and sets up speech recognition.
+1. **[Download VideoLog.dmg](https://github.com/oiv-an/VideoLog/releases/latest/download/VideoLog.dmg)** and open it.
+2. Drag **VideoLog** to **Applications**, then open it from Applications. (Started straight from the disk image? VideoLog offers to move itself there.)
+3. Follow the setup wizard: save folder → allow Camera and Microphone → **Install FFmpeg** (one click) → speech recognition (optional).
 
-Updates install from inside the app (right-click the orb → *Check for updates*). An update never interrupts a recording or processing.
+Done: the orb appears on the right edge of the screen. Click it to open the recorder, **Space** starts/stops recording. VideoLog starts at login by itself.
+
+Updates install from inside the app (↻ button in the recorder, or right-click the orb → *Check for updates*). An update never interrupts a recording or processing.
+
+**If something doesn't work**
+
+- *No camera image / "no access"*: System Settings → Privacy & Security → Camera / Microphone → turn on **VideoLog**.
+- *No mp4 / HUD / mp3 after recording*: FFmpeg is missing — click **INSTALL** in the yellow banner of the recorder.
+- *City shows "(IP)"*: location access is off; allow it in Privacy & Security → Location Services (optional).
 
 ## Speech recognition
 
@@ -65,6 +80,8 @@ MIT — see [LICENSE](LICENSE). Models and FFmpeg are downloaded separately unde
 
 # VideoLog (RU)
 
+**[⬇ Скачать VideoLog для macOS (DMG)](https://github.com/oiv-an/VideoLog/releases/latest/download/VideoLog.dmg)** · Apple Silicon, macOS 15+, подписано и проверено Apple, бесплатно.
+
 Видеодневник для macOS в одну кнопку. Справа на экране висит кружок: клик → «Запись» → говорите → «Стоп». Дальше VideoLog всё сделает сам:
 
 - почистит звук (шумодав RNNoise + нормализация громкости);
@@ -80,13 +97,21 @@ MIT — see [LICENSE](LICENSE). Models and FFmpeg are downloaded separately unde
 - macOS 15+, Apple Silicon.
 - FFmpeg: приложение скачает его само (кнопка в мастере). Можно и через Homebrew или указать свой путь.
 
-## Установка
+## Установка (собирать ничего не нужно)
 
-1. Скачайте `VideoLog-<версия>.dmg` в [Releases](../../releases/latest).
-2. Перетащите **VideoLog** в **Программы** и запустите.
-3. Мастер первого запуска: папка для записей, доступ к камере и микрофону, FFmpeg, распознавание речи.
+1. **[Скачайте VideoLog.dmg](https://github.com/oiv-an/VideoLog/releases/latest/download/VideoLog.dmg)** и откройте его.
+2. Перетащите **VideoLog** в **Программы** и запустите оттуда. (Запустили прямо из образа — приложение само предложит переехать в «Программы».)
+3. Мастер первого запуска: папка для записей → доступ к камере и микрофону → **Установить FFmpeg** (одна кнопка) → распознавание речи (по желанию).
 
-Обновления ставятся из приложения (правый клик по кружку → «Проверить обновления»). Запись и обработку обновление не прерывает.
+Всё: справа на экране появится кружок. Клик — окно записи, **Пробел** — старт/стоп. При входе в систему VideoLog запускается сам.
+
+Обновления ставятся из приложения (кнопка ↻ в окне записи или правый клик по кружку → «Проверить обновления»). Запись и обработку обновление не прерывает.
+
+**Если что-то не работает**
+
+- *Нет картинки с камеры / «нет доступа»*: Системные настройки → Конфиденциальность и безопасность → Камера / Микрофон → включите **VideoLog**.
+- *После записи нет mp4 / HUD / mp3*: не установлен FFmpeg — нажмите **УСТАНОВИТЬ** в жёлтой плашке окна записи.
+- *У города пометка «(IP)»*: выключен доступ к геолокации, включите в «Службы геолокации» (по желанию).
 
 ## Распознавание речи
 

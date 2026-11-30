@@ -7,6 +7,7 @@
 #
 # Output (dist/):
 #   VideoLog-<ver>.dmg                 — installer for people (drag to Applications)
+#   VideoLog.dmg                       — same file, fixed name for the "latest" download link
 #   VideoLog-<ver>-macOS-arm64.zip     — asset for the in-app updater (GitHub Releases)
 # Publishing to GitHub is a separate manual step (gh release create ...).
 set -euo pipefail
@@ -32,6 +33,7 @@ if [[ "${1:-}" == "finish" ]]; then
   T 60 xcrun stapler staple "$DMG"
   T 60 xcrun stapler staple "$APP"
   make_zip
+  cp "$DMG" "$DIST/VideoLog.dmg"
   T 30 spctl -a -vvv "$APP" || true
   exit 0
 fi
@@ -46,6 +48,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/VideoDiary"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/models/cb.rnnn "$APP/Contents/Resources/cb.rnnn"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp -R Resources/*.lproj "$APP/Contents/Resources/" 2>/dev/null || true
 # SwiftPM resource bundles of dependencies (if any)
 for B in .build/arm64-apple-macosx/release/*.bundle(N); do cp -R "$B" "$APP/Contents/Resources/"; done
@@ -71,7 +74,9 @@ if T 280 xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --w
   T 60 xcrun stapler staple "$APP"
   make_zip
   T 30 spctl -a -vvv "$APP" || true
-  echo "Done: $DMG + $ZIP"
+  # Unversioned copy → permanent link .../releases/latest/download/VideoLog.dmg (README button)
+  cp "$DMG" "$DIST/VideoLog.dmg"
+  echo "Done: $DMG + $DIST/VideoLog.dmg + $ZIP"
 else
   echo "Notarization not finished yet. Check: xcrun notarytool history --keychain-profile $NOTARY_PROFILE"
   echo "When status is Accepted, run: ./release.sh finish"

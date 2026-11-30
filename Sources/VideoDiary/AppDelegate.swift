@@ -92,6 +92,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         {
             exit(0)
         }
+        // Started from the DMG / Downloads → offer to move to Applications and relaunch there.
+        if AppMover.moveIfNeeded() { exit(0) }
         ProcessInfo.processInfo.disableAutomaticTermination("VideoDiary always on")
         ProcessInfo.processInfo.disableSuddenTermination()
         registerLoginItem()
