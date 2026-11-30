@@ -218,6 +218,34 @@ struct ElapsedText: View {
     }
 }
 
+/// Rule of thirds: 2 vertical + 2 horizontal lines; the upper line is brighter (eye line).
+struct ThirdsGrid: View {
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width
+            let h = g.size.height
+            Path { p in
+                for i in 1...2 {
+                    let x = w * CGFloat(i) / 3
+                    p.move(to: CGPoint(x: x, y: 0))
+                    p.addLine(to: CGPoint(x: x, y: h))
+                }
+                p.move(to: CGPoint(x: 0, y: h * 2 / 3))
+                p.addLine(to: CGPoint(x: w, y: h * 2 / 3))
+            }
+            .stroke(HUD.cyan.opacity(0.35), lineWidth: 1)
+            Path { p in
+                p.move(to: CGPoint(x: 0, y: h / 3))
+                p.addLine(to: CGPoint(x: w, y: h / 3))
+            }
+            .stroke(HUD.cyan.opacity(0.75), style: StrokeStyle(lineWidth: 1.5, dash: [8, 5]))
+            Text(T("ГЛАЗА", "EYES")).font(HUD.mono(9, .bold)).foregroundColor(HUD.cyan)
+                .position(x: w - 40, y: h / 3 - 9)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 struct LevelMeter: View {
     @ObservedObject var meter: CaptureMeter
     var body: some View {
@@ -297,7 +325,11 @@ struct HUDView: View {
                 )
                 .background(Color.black)
                 Scanlines()
-                Reticle()
+                if model.config.showGrid {
+                    ThirdsGrid()
+                } else {
+                    Reticle()
+                }
                 CornerBrackets().stroke(HUD.cyan, lineWidth: 2).padding(10)
                 overlayText
                 if !capture.isRunning {
@@ -544,6 +576,13 @@ struct HUDView: View {
                 HUDButton(title: "✕") { model.setFaceFraming(false) }
                     .help(T("Выключить «лицо по центру»", "Turn face framing off"))
             }
+            HUDButton(title: "# " + T("СЕТКА", "GRID"), active: model.config.showGrid) {
+                model.toggleGrid()
+            }
+            .help(
+                T(
+                    "Сетка третей: глаза — на верхнюю линию. Только в превью, в запись не попадает.",
+                    "Rule-of-thirds grid: eyes on the upper line. Preview only, not recorded."))
         }
         .disabled(capture.isRecording)
         .opacity(capture.isRecording ? 0.5 : 1)

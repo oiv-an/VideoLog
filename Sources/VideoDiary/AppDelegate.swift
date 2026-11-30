@@ -345,6 +345,12 @@ final class AppModel: ObservableObject {
         capture?.setTargetRatio(f.ratio)
     }
 
+    /// Rule-of-thirds grid over the preview (Ivan: align the eyes on the upper line).
+    func toggleGrid() {
+        config.showGrid.toggle()
+        ConfigStore.save(config)
+    }
+
     /// EXPERIMENTAL face framing toggle from the recorder.
     func setFaceFraming(_ on: Bool) {
         guard capture?.isRecording != true else { return }

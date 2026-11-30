@@ -77,6 +77,8 @@ struct AppConfig: Codable {
     var frame: String = FrameCrop.landscape.rawValue
     /// EXPERIMENTAL: crop follows the face (Vision), position locked at record start.
     var faceFraming: Bool = false
+    /// Rule-of-thirds grid over the recorder preview (preview only, never recorded).
+    var showGrid: Bool = false
     /// First-run wizard finished. Existing configs (Ivan) count as done.
     var setupDone: Bool = false
     /// Start at login (+ restart after crash) via the bundled LaunchAgent.
@@ -145,6 +147,7 @@ struct AppConfig: Codable {
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? true
         frame = try c.decodeIfPresent(String.self, forKey: .frame) ?? FrameCrop.landscape.rawValue
         faceFraming = try c.decodeIfPresent(Bool.self, forKey: .faceFraming) ?? false
+        showGrid = try c.decodeIfPresent(Bool.self, forKey: .showGrid) ?? false
     }
 }
 
