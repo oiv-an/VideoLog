@@ -14,9 +14,18 @@ final class KeyPanel: NSPanel {
 final class OrbHostingView<V: View>: NSHostingView<V> {
     var onClick: () -> Void = {}
     var onMoved: () -> Void = {}
+    var menuProvider: () -> NSMenu? = { nil }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let menu = menuProvider() else { return }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
+    // Only the visible 72 px circle reacts; the transparent glow margin passes clicks through.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        hypot(point.x - frame.midX, point.y - frame.midY) <= 38 ? self : nil
+    }
 
     override func mouseDown(with event: NSEvent) {
         guard let win = window else { return }
@@ -37,6 +46,7 @@ final class OrbHostingView<V: View>: NSHostingView<V> {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let capture = CaptureManager()
     let processor = Processor()
@@ -44,6 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let context = ContextService()
     var orbPanel: NSPanel!
     var hudPanel: KeyPanel!
+    private let settingsHost = WindowHost()
+    private let wizardHost = WindowHost()
 
     /// Autostart + restart-on-crash is done by the LaunchAgent
     /// ~/Library/LaunchAgents/pro.ivol.videodiary.plist (installed by build.sh, KeepAlive).
@@ -70,25 +82,174 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ProcessInfo.processInfo.disableSuddenTermination()
         registerLoginItem()
         model.config = ConfigStore.load()
+        capture.setTargetRatio(FrameCrop.from(model.config.frame).ratio)
         model.capture = capture
         model.processor = processor
         model.context = context
         context.refresh()
         model.toggleHUD = { [weak self] in self?.toggleHUD() }
+        model.openSettings = { [weak self] in self?.showSettings() }
         model.refreshDay()
+        FFmpeg.shared.refresh(model.config.ffmpegPath)
+        buildMainMenu()
         buildOrb()
         buildHUD()
+        // Monitors connect/disconnect after reboot -> pull windows back onto a visible screen.
+        let nc = NotificationCenter.default
+        nc.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil,
+            queue: .main
+        ) { [weak self] _ in self?.ensureOnScreen() }
+        nc.addObserver(forName: .showWizard, object: nil, queue: .main) { [weak self] _ in
+            self?.showWizard()
+        }
+        nc.addObserver(forName: .showSettings, object: nil, queue: .main) { [weak self] _ in
+            self?.showSettings()
+        }
+        Updater.shared.isBusy = { [weak self] in
+            guard let self else { return false }
+            return self.capture.isRecording || self.processor.busy
+        }
+        Updater.shared.start()
+        if model.config.setupDone {
+            Autostart.apply(enabled: model.config.launchAtLogin)
+        } else {
+            showWizard()
+        }
+    }
+
+    // MARK: Settings / wizard / menu
+
+    private func apply(_ cfg: AppConfig) {
+        model.config = cfg
+        capture.setTargetRatio(FrameCrop.from(cfg.frame).ratio)
+        ConfigStore.save(cfg)
+        FFmpeg.shared.refresh(cfg.ffmpegPath)
+        model.refreshDay()
+        Autostart.apply(enabled: cfg.launchAtLogin)
+    }
+
+    func showSettings() {
+        let s = SettingsModel(cfg: model.config)
+        s.onSave = { [weak self] in self?.apply($0) }
+        settingsHost.show(
+            title: T("Настройки VideoLog", "VideoLog Settings"),
+            size: NSSize(width: 680, height: 760),
+            view: SettingsView(s: s, close: { [weak self] in self?.settingsHost.close() }))
+    }
+
+    func showWizard() {
+        let s = SettingsModel(cfg: model.config)
+        s.checkServer()
+        s.onSave = { [weak self] in self?.apply($0) }
+        wizardHost.show(
+            title: "VideoLog", size: NSSize(width: 620, height: 520),
+            view: WizardView(s: s, finish: { [weak self] in self?.wizardHost.close() }))
+    }
+
+    private func orbMenu() -> NSMenu {
+        let m = NSMenu()
+        func item(_ t: String, _ a: Selector) {
+            let i = NSMenuItem(title: t, action: a, keyEquivalent: "")
+            i.target = self
+            m.addItem(i)
+        }
+        item(T("Открыть окно записи", "Open recorder"), #selector(menuToggleHUD))
+        item(T("Открыть папку записей", "Open recordings folder"), #selector(menuOpenFolder))
+        m.addItem(.separator())
+        item(T("Настройки…", "Settings…"), #selector(menuSettings))
+        item(T("Проверить обновления…", "Check for updates…"), #selector(menuUpdates))
+        m.addItem(.separator())
+        item(T("Завершить VideoLog", "Quit VideoLog"), #selector(menuQuit))
+        return m
+    }
+
+    /// Edit menu so ⌘C/⌘V/⌘A work in settings text fields (accessory apps have no menu bar).
+    private func buildMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(
+            withTitle: T("Настройки…", "Settings…"), action: #selector(menuSettings),
+            keyEquivalent: ",")
+        appMenu.items.last?.target = self
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(
+            withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        NSApp.mainMenu = main
+    }
+
+    @objc private func menuToggleHUD() { toggleHUD() }
+    @objc private func menuOpenFolder() { NSWorkspace.shared.open(model.root()) }
+    @objc private func menuSettings() { showSettings() }
+    @objc private func menuUpdates() { Updater.shared.check(userInitiated: true) }
+    @objc private func menuQuit() {
+        if capture.isRecording || processor.busy {
+            let a = NSAlert()
+            a.messageText = T("Идёт запись или обработка", "Recording or processing in progress")
+            a.informativeText = T(
+                "Дождитесь окончания, иначе файл будет испорчен.",
+                "Wait until it finishes, otherwise the file will be broken.")
+            NSApp.activate(ignoringOtherApps: true)
+            a.runModal()
+            return
+        }
+        // Exit 0 = launchd (SuccessfulExit=false) does not restart us until next login.
+        exit(0)
+    }
+
+    /// Moves a window fully onto the nearest screen if (partly) off-screen.
+    private func clamp(_ win: NSWindow?) {
+        guard let win, !NSScreen.screens.isEmpty else { return }
+        let f = win.frame
+        let center = NSPoint(x: f.midX, y: f.midY)
+        func dist(_ s: NSScreen) -> CGFloat {
+            let v = s.visibleFrame
+            let dx = max(v.minX - center.x, 0, center.x - v.maxX)
+            let dy = max(v.minY - center.y, 0, center.y - v.maxY)
+            return hypot(dx, dy)
+        }
+        guard let screen = NSScreen.screens.min(by: { dist($0) < dist($1) }) else { return }
+        let v = screen.visibleFrame
+        if v.contains(f) { return }
+        let x = min(max(f.minX, v.minX), v.maxX - f.width)
+        let y = min(max(f.minY, v.minY), v.maxY - f.height)
+        win.setFrameOrigin(NSPoint(x: x, y: y))
+    }
+
+    private func ensureOnScreen() {
+        orbPanel?.setFrameOrigin(orbHome())
+        clamp(hudPanel)
+        orbPanel?.orderFrontRegardless()
+    }
+
+    /// Ivan: orb always hangs on the right edge, vertical middle, of the PRIMARY screen
+    /// (the one with the menu bar = NSScreen.screens[0]). Saved positions are ignored.
+    /// Window = orb (72) + transparent glow margin (24 each side), see OrbView.canvas.
+    private let orbSize: CGFloat = OrbView.canvas
+    private func orbHome() -> NSPoint {
+        let v =
+            NSScreen.screens.first?.visibleFrame ?? .init(x: 0, y: 0, width: 1440, height: 900)
+        // glow margin already gives ~24 px between the circle and the screen edge
+        return NSPoint(x: v.maxX - orbSize, y: v.midY - orbSize / 2)
     }
 
     // MARK: Orb (always on top, every Space, draggable)
 
     private func buildOrb() {
-        let size: CGFloat = 76
-        let screen = NSScreen.main?.visibleFrame ?? .init(x: 0, y: 0, width: 1440, height: 900)
-        let saved = UserDefaults.standard.string(forKey: "orbOrigin").map(NSPointFromString)
-        let origin = saved ?? NSPoint(x: screen.maxX - size - 24, y: screen.midY)
+        let size = orbSize
+        UserDefaults.standard.removeObject(forKey: "orbOrigin")
         orbPanel = NSPanel(
-            contentRect: NSRect(origin: origin, size: .init(width: size, height: size)),
+            contentRect: NSRect(origin: orbHome(), size: .init(width: size, height: size)),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         orbPanel.level = .statusBar
         orbPanel.hidesOnDeactivate = false
@@ -101,10 +262,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             rootView: OrbView().environmentObject(model)
                 .environmentObject(capture).environmentObject(processor))
         host.onClick = { [weak self] in self?.toggleHUD() }
-        host.onMoved = { [weak self] in
-            guard let f = self?.orbPanel.frame else { return }
-            UserDefaults.standard.set(NSStringFromPoint(f.origin), forKey: "orbOrigin")
-        }
+        host.onMoved = {}  // dragging is temporary: launch / screen change returns it home
+        host.menuProvider = { [weak self] in self?.orbMenu() }
         orbPanel.contentView = host
         orbPanel.orderFrontRegardless()
     }
@@ -129,6 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .environmentObject(context))
         hudPanel.setFrameAutosaveName("VideoDiaryHUD")
         if !hudPanel.setFrameUsingName("VideoDiaryHUD") { hudPanel.center() }
+        clamp(hudPanel)
     }
 
     func toggleHUD() {
@@ -140,6 +300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.refreshDay()
             context.refresh()
             NSApp.activate(ignoringOtherApps: true)
+            clamp(hudPanel)
             hudPanel.makeKeyAndOrderFront(nil)
             capture.start()
         }
@@ -151,6 +312,8 @@ final class AppModel: ObservableObject {
     @Published var config = AppConfig.defaults
     @Published var dayNumber = 1
     @Published var todayCount = 0
+    /// Consecutive calendar days without recordings right before today (0 = yesterday recorded).
+    @Published var missedDays = 0
     @Published var rootInUse = ""
     @Published var player: AVAudioPlayer?
     @Published var playing: String = ""  // "raw" | "clean" | ""
@@ -159,6 +322,7 @@ final class AppModel: ObservableObject {
     weak var context: ContextService?
     var recordNumber: Int { todayCount + 1 }
     var toggleHUD: () -> Void = {}
+    var openSettings: () -> Void = {}
     private var currentPaths: LogPaths?
     private var startDate = Date()
 
@@ -181,7 +345,7 @@ final class AppModel: ObservableObject {
         }
         let fb = URL(fileURLWithPath: config.fallbackRoot)
         try? fm.createDirectory(at: fb, withIntermediateDirectories: true)
-        rootInUse = fb.path + "  (диск RAID не найден)"
+        rootInUse = fb.path + T("  (основной диск не найден)", "  (main drive not found)")
         return fb
     }
 
@@ -196,14 +360,42 @@ final class AppModel: ObservableObject {
         return f
     }()
 
-    /// "Video log, day N": N = number of date folders (including today).
+    /// Non-empty "yyyy-MM-dd" folders in BOTH roots (RAID + local fallback), so a day recorded
+    /// while the RAID was unmounted still counts.
+    private func recordedDays() -> Set<String> {
+        let fm = FileManager.default
+        var out = Set<String>()
+        for root in [config.outputRoot, config.fallbackRoot] {
+            for name in (try? fm.contentsOfDirectory(atPath: root)) ?? []
+            where name.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil {
+                let items = (try? fm.contentsOfDirectory(atPath: root + "/" + name)) ?? []
+                if items.contains(where: { !$0.hasPrefix(".") }) { out.insert(name) }
+            }
+        }
+        return out
+    }
+
+    /// "Video log, day N": N = calendar days since the first recorded day (day 1), skipped days
+    /// included. missedDays = how many days right before today have no recordings.
     func refreshDay() {
         let r = root()
         let fm = FileManager.default
-        let today = Self.dayFmt.string(from: Date())
-        let days = ((try? fm.contentsOfDirectory(atPath: r.path)) ?? [])
-            .filter { $0.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil }
-        dayNumber = days.contains(today) ? days.count : days.count + 1
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let today = Self.dayFmt.string(from: todayStart)
+        let days = recordedDays()
+        let first =
+            days.compactMap { Self.dayFmt.date(from: $0) }.min().map { cal.startOfDay(for: $0) }
+            ?? todayStart
+        let start = min(first, todayStart)
+        dayNumber = (cal.dateComponents([.day], from: start, to: todayStart).day ?? 0) + 1
+        var missed = 0
+        var d = cal.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+        while d >= start, !days.contains(Self.dayFmt.string(from: d)) {
+            missed += 1
+            d = cal.date(byAdding: .day, value: -1, to: d) ?? start.addingTimeInterval(-1)
+        }
+        missedDays = missed
         let todayDir = r.appendingPathComponent(today).path
         todayCount =
             ((try? fm.contentsOfDirectory(atPath: todayDir)) ?? []).filter { !$0.hasPrefix(".") }
@@ -222,6 +414,7 @@ final class AppModel: ObservableObject {
         let now = Date()
         let day = dayNumber
         let rec = recordNumber
+        let missed = missedDays
         let place = context?.place
         let weather = context?.weather
         // D01_R02_2026-11-16_11-13-06_NhaTrang_VN  (ASCII only)
@@ -238,7 +431,8 @@ final class AppModel: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         } catch {
-            capture.error = "Не могу создать папку: \(error.localizedDescription)"
+            capture.error =
+                T("Не могу создать папку: ", "Cannot create folder: ") + error.localizedDescription
             return
         }
         let paths = LogPaths(dir: dir, base: base)
@@ -246,7 +440,8 @@ final class AppModel: ObservableObject {
         startDate = now
         let cam = capture.currentCameraName
         let mic = capture.currentMicName
-        let info = capture.videoInfo
+        let crop = FrameCrop.from(config.frame)
+        let info = capture.videoInfo + (crop == .landscape ? "" : " · " + crop.label)
         let localFmt = DateFormatter()
         localFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
         func dict<T: Encodable>(_ v: T?) -> Any? {
@@ -255,12 +450,13 @@ final class AppModel: ObservableObject {
         }
         capture.startRecording(to: paths.original) { [weak self] _, err in
             guard let self else { return }
-            if let err { capture.error = "Запись: \(err.localizedDescription)" }
+            if let err { capture.error = T("Запись: ", "Recording: ") + err.localizedDescription }
             let dur = Date().timeIntervalSince(self.startDate)
             var meta: [String: Any] = [
                 "id": base,
                 "day_number": day,
                 "record_number": rec,
+                "missed_days_before": missed,
                 "recorded_at": ISO8601DateFormatter().string(from: now),
                 "recorded_local": localFmt.string(from: now),
                 "timezone": TimeZone.current.identifier,

@@ -40,6 +40,22 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
     @Published var level: Float = 0  // 0...1 mic level for the meter
     @Published var videoInfo: String = ""
     @Published var error: String?
+    /// Output aspect (width / height) from settings: the camera format is chosen to give the
+    /// biggest centered crop of this aspect (MacBook camera: 1552×1552 for square/vertical,
+    /// 1920×1080 for landscape).
+    private(set) var targetRatio: CGFloat = 16.0 / 9.0
+
+    func setTargetRatio(_ r: CGFloat) {
+        guard abs(r - targetRatio) > 0.001 else { return }
+        targetRatio = r
+        guard isRunning, !isRecording else { return }
+        queue.async {
+            guard let dev = self.videoInput?.device else { return }
+            self.session.beginConfiguration()
+            self.selectBestFormat(dev)
+            self.session.commitConfiguration()
+        }
+    }
 
     override init() {
         super.init()
@@ -95,7 +111,9 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
             guard let self else { return }
             guard ok else {
                 self.error =
-                    "Нет доступа к камере/микрофону: Системные настройки → Конфиденциальность"
+                    T(
+                        "Нет доступа к камере/микрофону: Системные настройки → Конфиденциальность",
+                        "No camera/microphone access: System Settings → Privacy")
                 return
             }
             self.refreshDevices()
@@ -180,20 +198,24 @@ final class CaptureManager: NSObject, ObservableObject, AVCaptureFileOutputRecor
         }
     }
 
-    /// Highest resolution up to 4K that can do ~30 fps.
+    /// Up to 4K, ~30 fps; maximizes the area of the centered crop with `targetRatio`
+    /// (tie → closer native aspect, then bigger frame).
     private func selectBestFormat(_ dev: AVCaptureDevice) {
+        let r = targetRatio
         let candidates = dev.formats.filter { f in
             let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
             return d.width <= 3840
                 && f.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 29 }
         }
-        guard
-            let best = candidates.max(by: {
-                let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
-                let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
-                return Int(a.width) * Int(a.height) < Int(b.width) * Int(b.height)
-            })
-        else { return }
+        func score(_ f: AVCaptureDevice.Format) -> (Double, Double, Double) {
+            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            let w = Double(d.width)
+            let h = Double(d.height)
+            let cw = min(w, h * Double(r))
+            let crop = cw * (cw / Double(r))
+            return (crop, -abs(w / h - Double(r)), w * h)
+        }
+        guard let best = candidates.max(by: { score($0) < score($1) }) else { return }
         do {
             try dev.lockForConfiguration()
             dev.activeFormat = best

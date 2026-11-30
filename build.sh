@@ -21,6 +21,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/VideoDiary"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/models/cb.rnnn "$APP/Contents/Resources/cb.rnnn"
+cp -R Resources/*.lproj "$APP/Contents/Resources/" 2>/dev/null || true
 
 if security find-identity -v -p codesigning | grep -q "\"$SIGN_ID\""; then
   codesign --force --deep --sign "$SIGN_ID" --identifier pro.ivol.videodiary "$APP"

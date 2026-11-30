@@ -6,3 +6,5 @@ build/
 CURRENT_TASK.md
 .ivol/
 .vscode/
+dist/
+.lh/

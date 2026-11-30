@@ -1,0 +1,102 @@
+# VideoLog
+
+A one-button video diary for macOS. A small orb sits on the right edge of your screen. Click it, press **Record**, talk, press **Stop**. VideoLog does the rest:
+
+- cleans up the sound (RNNoise noise reduction + loudness normalization),
+- saves an `mp4` and a version with an on-screen HUD (date, day number, city, weather),
+- makes an `mp3`,
+- transcribes your speech locally (GigaAM / Fluid Speech Pro) or through any OpenAI-compatible server,
+- organizes everything into day folders: `2026-11-30/D15_R01_2026-11-30_09-12-44_City_CC/`.
+
+Everything runs on your Mac. Nothing goes to the internet unless you turn it on in Settings.
+
+**[Русская версия ниже ↓](#videolog-ru)**
+
+## Requirements
+
+- macOS 15 or newer, Apple Silicon.
+- FFmpeg. VideoLog can download it for you (one button on first run), or you can use Homebrew (`brew install ffmpeg`) or point to your own binary.
+
+## Install
+
+1. Download `VideoLog-<version>.dmg` from [Releases](../../releases/latest).
+2. Drag **VideoLog** to **Applications** and open it.
+3. The setup wizard asks for a save folder, camera/microphone access, installs FFmpeg and sets up speech recognition.
+
+Updates install from inside the app (right-click the orb → *Check for updates*). An update never interrupts a recording or processing.
+
+## Speech recognition
+
+Settings → *Transcription*:
+
+| Mode               | What it does                                                                                                                                                                                                                                        |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Auto** (default) | Uses the server if it responds, otherwise a downloaded local model, otherwise skips.                                                                                                                                                                |
+| **Server**         | Any OpenAI-compatible `/v1/audio/transcriptions` endpoint: [VoiceCapture](https://github.com/oiv-an/voice-capture-mac) (`http://127.0.0.1:8791/v1`, any key), OpenAI (`https://api.openai.com/v1` + key, model `whisper-1`), Groq, your own server. |
+| **Local**          | Core ML models downloaded in the app: GigaAM v4 (macOS 26+), GigaAM v3, Fluid Speech Pro. If VoiceCapture is installed, its models are reused, so nothing is downloaded twice.                                                                      |
+| **Off**            | No transcript.                                                                                                                                                                                                                                      |
+
+## Optional integrations (off by default)
+
+- **Upload** the mp3 to any webhook (`multipart/form-data`: `file`, `source`, `tag`).
+- **Timed subtitles** (`.srt`) through any OpenAI-compatible chat endpoint that accepts audio input.
+
+## Keyboard
+
+- Space: start/stop recording in the recorder window.
+- ⌘, opens Settings.
+
+## Build from source
+
+```sh
+swift build -c release          # binary: .build/release/VideoDiary
+./release.sh                    # signed + notarized DMG and update zip in dist/ (needs your Developer ID)
+```
+
+`build.sh` is the author's personal install script (local certificate + LaunchAgent).
+
+## License
+
+MIT — see [LICENSE](LICENSE). Models and FFmpeg are downloaded separately under their own licenses (listed in LICENSE).
+
+---
+
+<a id="videolog-ru"></a>
+
+# VideoLog (RU)
+
+Видеодневник для macOS в одну кнопку. Справа на экране висит кружок: клик → «Запись» → говорите → «Стоп». Дальше VideoLog всё сделает сам:
+
+- почистит звук (шумодав RNNoise + нормализация громкости);
+- сохранит `mp4` и версию с HUD (дата, номер дня, город, погода);
+- сделает `mp3`;
+- распознает речь локально (GigaAM / Fluid Speech Pro) или через любой OpenAI-совместимый сервер;
+- разложит всё по папкам дней. Номер дня считается от первой записи, а пропущенные дни HUD показывает сам.
+
+Всё работает на вашем Mac. В интернет ничего не уходит, пока вы сами не включите это в настройках.
+
+## Требования
+
+- macOS 15+, Apple Silicon.
+- FFmpeg: приложение скачает его само (кнопка в мастере). Можно и через Homebrew или указать свой путь.
+
+## Установка
+
+1. Скачайте `VideoLog-<версия>.dmg` в [Releases](../../releases/latest).
+2. Перетащите **VideoLog** в **Программы** и запустите.
+3. Мастер первого запуска: папка для записей, доступ к камере и микрофону, FFmpeg, распознавание речи.
+
+Обновления ставятся из приложения (правый клик по кружку → «Проверить обновления»). Запись и обработку обновление не прерывает.
+
+## Распознавание речи
+
+Настройки → «Распознавание»:
+
+- **Авто**: сначала сервер, если он отвечает. Нет сервера — скачанная локальная модель. Нет модели — шаг пропускается.
+- **Сервер**: любой URL c OpenAI-совместимым API. Например, [VoiceCapture](https://github.com/oiv-an/voice-capture-mac) (`http://127.0.0.1:8791/v1`, ключ любой), OpenAI или свой сервер.
+- **Локально**: GigaAM v4 (macOS 26+), GigaAM v3, Fluid Speech Pro. Модели VoiceCapture подхватываются автоматически, повторно ничего не качается.
+- **Выкл.**
+
+## Лицензия
+
+MIT, см. [LICENSE](LICENSE).

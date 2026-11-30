@@ -50,16 +50,28 @@ final class Processor: ObservableObject {
 
     private let queue = DispatchQueue(label: "videodiary.processor")
 
-    private static let stepDefs: [(String, String)] = [
-        ("raw", "AUDIO RAW · извлечение"),
-        ("clean", "AUDIO CLEAN · шумодав + уровень"),
-        ("video", "VIDEO · сборка mp4"),
-        ("hud", "VIDEO HUD · версия с интерфейсом"),
-        ("mp3", "AUDIO MP3 · для LifeTrend"),
-        ("upload", "LIFETREND · отправка"),
-        ("subs", "SUBTITLES · Gemini, тайм-коды"),
-        ("stt", "TRANSCRIPT · локально"),
-    ]
+    /// Step titles. Upload/subtitles are named after the configured service (Ivan: LifeTrend,
+    /// Gemini — exactly as before), neutral for everyone else.
+    static func stepDefs(_ c: AppConfig) -> [(String, String)] {
+        let host = URL(string: c.lifetrend.url)?.host ?? ""
+        let uploadName =
+            host.contains("lifetrend") ? "LIFETREND" : (host.isEmpty ? "UPLOAD" : host.uppercased())
+        let mp3For = host.contains("lifetrend") ? "LifeTrend" : T("для отправки", "for upload")
+        let subsModel = c.subtitles.model.lowercased().contains("gemini") ? "Gemini" : "LLM"
+        return [
+            ("raw", T("AUDIO RAW · извлечение", "AUDIO RAW · extract")),
+            ("clean", T("AUDIO CLEAN · шумодав + уровень", "AUDIO CLEAN · denoise + loudness")),
+            ("video", T("VIDEO · сборка mp4", "VIDEO · mp4")),
+            ("hud", T("VIDEO HUD · версия с интерфейсом", "VIDEO HUD · overlay version")),
+            (
+                "mp3",
+                "AUDIO MP3 · " + (host.contains("lifetrend") ? T("для ", "for ") + mp3For : mp3For)
+            ),
+            ("upload", uploadName + T(" · отправка", " · upload")),
+            ("subs", "SUBTITLES · " + subsModel + T(", тайм-коды", ", timecodes")),
+            ("stt", T("TRANSCRIPT · локально", "TRANSCRIPT · local")),
+        ]
+    }
 
     func process(paths: LogPaths, meta: [String: Any], config: AppConfig, modelPath: String) {
         busy = true
@@ -68,13 +80,13 @@ final class Processor: ObservableObject {
         lastTranscript = ""
         sttProvider = ""
         uploadInfo = ""
-        steps = Self.stepDefs.map { Step(id: $0.0, title: $0.1) }
+        steps = Self.stepDefs(config).map { Step(id: $0.0, title: $0.1) }
 
         queue.async {
             var meta = meta
             let duration = meta["duration_sec"] as? Double ?? 60
             let ffTimeout = 120 + duration * 3
-            let ff = config.ffmpegPath
+            let ff = FFmpeg.resolve(config.ffmpegPath) ?? config.ffmpegPath
             var log = ""
 
             func run(_ id: String, _ args: [String]) -> Bool {
@@ -86,7 +98,8 @@ final class Processor: ObservableObject {
                     self.set(id, .done)
                     return true
                 }
-                self.set(id, .failed(r.timedOut ? "таймаут" : "ffmpeg exit \(r.status)"))
+                self.set(
+                    id, .failed(r.timedOut ? T("таймаут", "timeout") : "ffmpeg exit \(r.status)"))
                 return false
             }
 
@@ -107,21 +120,28 @@ final class Processor: ObservableObject {
                         "-af", filter, "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le",
                         paths.audioClean.path,
                     ])
-            if !rawOK { self.set("clean", .skipped("нет raw")) }
+            if !rawOK { self.set("clean", .skipped(T("нет raw", "no raw"))) }
 
-            // 3. Final mp4: original video stream (copy, no re-encode) + clean audio in AAC
+            // 3. Final mp4 + clean audio in AAC. Landscape: original video stream (copy, no
+            //    re-encode). Square / vertical: centered crop, hardware H.264 re-encode.
             let audioForVideo = cleanOK ? paths.audioClean.path : paths.audioRaw.path
+            let videoCodec: [String] =
+                FrameCrop.from(config.frame).ffmpegCrop.map {
+                    ["-vf", $0, "-c:v", "h264_videotoolbox", "-b:v", "12M", "-tag:v", "avc1"]
+                } ?? ["-c:v", "copy"]
             let videoOK =
                 rawOK
                 && run(
                     "video",
                     [
-                        "-y", "-hide_banner", "-i", src, "-i", audioForVideo,
-                        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a",
-                        "256k",
-                        "-movflags", "+faststart", "-shortest", paths.video.path,
-                    ])
-            if !rawOK { self.set("video", .skipped("нет raw")) }
+                        "-y", "-hide_banner", "-i", src, "-i", audioForVideo, "-map", "0:v:0",
+                        "-map", "1:a:0",
+                    ] + videoCodec
+                        + [
+                            "-c:a", "aac", "-b:a", "256k",
+                            "-movflags", "+faststart", "-shortest", paths.video.path,
+                        ])
+            if !rawOK { self.set("video", .skipped(T("нет raw", "no raw"))) }
             if videoOK && !config.keepOriginalMov {
                 try? FileManager.default.removeItem(at: paths.original)
             }
@@ -135,9 +155,9 @@ final class Processor: ObservableObject {
                     duration: duration, config: config, timeout: ffTimeout)
                 log += r.log
                 hudOK = r.error == nil
-                self.set("hud", hudOK ? .done : .failed(r.error ?? "ошибка"))
+                self.set("hud", hudOK ? .done : .failed(r.error ?? T("ошибка", "error")))
             } else {
-                self.set("hud", .skipped("нет видео"))
+                self.set("hud", .skipped(T("нет видео", "no video")))
             }
 
             // 4. MP3 from clean audio (same format as DJI Osmo Loader) -> LifeTrend, it transcribes itself
@@ -150,12 +170,14 @@ final class Processor: ObservableObject {
                         "-y", "-hide_banner", "-i", mp3Src, "-c:a", "libmp3lame", "-b:a", "32k",
                         "-ar", "22050", "-ac", "1", paths.mp3.path,
                     ])
-            if !rawOK { self.set("mp3", .skipped("нет аудио")) }
+            if !rawOK { self.set("mp3", .skipped(T("нет аудио", "no audio"))) }
             let lt = config.lifetrend
             if !lt.enabled || lt.apiKey.isEmpty {
-                self.set("upload", .skipped(lt.enabled ? "нет ключа" : "выключено"))
+                self.set(
+                    "upload",
+                    .skipped(lt.enabled ? T("нет ключа", "no key") : T("выключено", "off")))
             } else if !mp3OK {
-                self.set("upload", .skipped("нет mp3"))
+                self.set("upload", .skipped(T("нет mp3", "no mp3")))
             } else {
                 self.set("upload", .running)
                 let name = paths.mp3.lastPathComponent
@@ -176,9 +198,10 @@ final class Processor: ObservableObject {
             // 4b. Timed transcript + SRT via LLM proxy (for the AI editing agent)
             let sc = config.subtitles
             if !sc.enabled || sc.apiKey.isEmpty {
-                self.set("subs", .skipped(sc.enabled ? "нет ключа" : "выключено"))
+                self.set(
+                    "subs", .skipped(sc.enabled ? T("нет ключа", "no key") : T("выключено", "off")))
             } else if !mp3OK {
-                self.set("subs", .skipped("нет mp3"))
+                self.set("subs", .skipped(T("нет mp3", "no mp3")))
             } else {
                 self.set("subs", .running)
                 let r = Subtitles.make(
@@ -193,41 +216,28 @@ final class Processor: ObservableObject {
                 }
             }
 
-            // 5. Optional local transcription (only if a provider is enabled in config)
-            if !config.stt.contains(where: { $0.enabled && !$0.apiKey.isEmpty }) {
-                self.set("stt", .skipped("выключено, текст делает LifeTrend"))
-            } else if cleanOK || rawOK {
-                self.set("stt", .running)
+            // 5. Transcription (see Transcription.swift): server URL (VoiceCapture / own /
+            //    OpenAI) or local model (GigaAM v4/v3, Fluid Speech Pro), then legacy providers.
+            if cleanOK || rawOK {
                 let sttSrc = cleanOK ? paths.audioClean.path : paths.audioRaw.path
-                let enc = Shell.run(
-                    ff,
-                    [
-                        "-y", "-hide_banner", "-i", sttSrc, "-ac", "1", "-ar", "16000",
-                        "-c:a", "aac", "-b:a", "48k", paths.sttTemp.path,
-                    ], timeout: ffTimeout)
-                if enc.status == 0 {
-                    let res = STTClient.transcribe(
-                        file: paths.sttTemp, providers: config.stt,
-                        timeout: config.sttTimeoutSec)
-                    log += "STT: \(res.log)\n"
-                    if let text = res.text {
-                        try? text.write(to: paths.transcript, atomically: true, encoding: .utf8)
-                        if let raw = res.raw { try? raw.write(to: paths.transcriptJSON) }
-                        meta["stt_provider"] = res.provider
-                        DispatchQueue.main.async {
-                            self.lastTranscript = text
-                            self.sttProvider = res.provider ?? ""
-                        }
-                        self.set("stt", .done)
-                    } else {
-                        self.set("stt", .failed(res.error ?? "ошибка"))
+                let r = Self.transcribe(
+                    src: sttSrc, paths: paths, config: config, ff: ff, timeout: ffTimeout,
+                    onStart: { self.set("stt", .running) })
+                log += "STT: \(r.log)\n"
+                if let text = r.text {
+                    meta["stt_provider"] = r.provider
+                    DispatchQueue.main.async {
+                        self.lastTranscript = text
+                        self.sttProvider = r.provider ?? ""
                     }
-                    try? FileManager.default.removeItem(at: paths.sttTemp)
+                    self.set("stt", .done)
+                } else if let skip = r.skipped {
+                    self.set("stt", .skipped(skip))
                 } else {
-                    self.set("stt", .failed("ffmpeg exit \(enc.status)"))
+                    self.set("stt", .failed(r.error ?? T("ошибка", "error")))
                 }
             } else {
-                self.set("stt", .skipped("нет аудио"))
+                self.set("stt", .skipped(T("нет аудио", "no audio")))
             }
 
             let fm = FileManager.default
@@ -274,7 +284,7 @@ final class Processor: ObservableObject {
         try? fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tempDir) }
         let size = hudTargetSize(for: video)
-        let k = size.height / 640
+        let k = min(size.width, size.height) / 640
         let tSize = CGSize(width: (300 * k).rounded(), height: (40 * k).rounded())
         let overlay = tempDir.appendingPathComponent("overlay.png")
         let frames = Int(duration * 2) + 2
@@ -297,7 +307,9 @@ final class Processor: ObservableObject {
             }
         }
         let rendered = Thread.isMainThread ? draw() : DispatchQueue.main.sync(execute: draw)
-        guard rendered else { return ("рендер оверлея", "HUD: overlay render failed\n") }
+        guard rendered else {
+            return (T("рендер оверлея", "overlay render"), "HUD: overlay render failed\n")
+        }
         let W = Int(size.width)
         let H = Int(size.height)
         let m = Int(30 * k)
@@ -314,10 +326,11 @@ final class Processor: ObservableObject {
             "-tag:v", "hvc1", "-c:a", "aac", "-b:a", "128k",
             "-movflags", "+faststart", out.path,
         ]
-        let r = Shell.run(config.ffmpegPath, args, timeout: timeout)
+        let r = Shell.run(
+            FFmpeg.resolve(config.ffmpegPath) ?? config.ffmpegPath, args, timeout: timeout)
         let log = "$ ffmpeg \(args.joined(separator: " "))\nexit=\(r.status)\n\(r.stderrTail)\n\n"
         if r.status == 0 { return (nil, log) }
-        return (r.timedOut ? "таймаут" : "ffmpeg exit \(r.status)", log)
+        return (r.timedOut ? T("таймаут", "timeout") : "ffmpeg exit \(r.status)", log)
     }
 
     /// Human-readable details file (also good context for the AI editor later).
@@ -332,6 +345,7 @@ final class Processor: ObservableObject {
             # Video log · Day \(s("day_number")) · Record \(s("record_number"))
 
             - ID: \(s("id"))
+            - Missed days before this one: \(s("missed_days_before"))
             - Recorded: \(s("recorded_local")) (\(s("timezone")))
             - Duration: \(dur / 60) min \(dur % 60) s
             - Camera: \(s("camera")) · \(s("video_format"))
@@ -357,6 +371,97 @@ final class Processor: ObservableObject {
 
     /// «ПОВТОРИТЬ» in the HUD: rerun one failed network step (LifeTrend upload or subtitles)
     /// for the last recording and update its meta.json / details.md.
+    struct STTOutcome {
+        var text: String?
+        var provider: String?
+        var error: String?
+        var skipped: String?
+        var log: String
+    }
+
+    /// Runs the TRANSCRIPT step; writes transcript.txt / transcript.json on success.
+    static func transcribe(
+        src: String, paths: LogPaths, config: AppConfig, ff: String, timeout: TimeInterval,
+        onStart: () -> Void = {}
+    ) -> STTOutcome {
+        let tc = config.transcription
+        let plan = Transcriber.plan(tc)
+        let legacy = config.stt.contains(where: { $0.enabled && !$0.apiKey.isEmpty })
+        if case .none(let why) = plan, !legacy {
+            return STTOutcome(skipped: why, log: "skipped: \(why)")
+        }
+        onStart()
+        var res = STTClient.Result(error: nil, log: "")
+        let fm = FileManager.default
+
+        func runServer(_ model: String) {
+            let enc = Shell.run(
+                ff,
+                [
+                    "-y", "-hide_banner", "-i", src, "-ac", "1", "-ar", "16000",
+                    "-c:a", "aac", "-b:a", "48k", paths.sttTemp.path,
+                ], timeout: timeout)
+            if enc.status == 0 {
+                res = Transcriber.viaServer(file: paths.sttTemp, model: model, cfg: tc)
+            } else {
+                res = STTClient.Result(error: "ffmpeg exit \(enc.status)", log: "ffmpeg fail; ")
+            }
+        }
+        func runLocal(_ m: LocalModel) {
+            let pcm = paths.dir.appendingPathComponent(".stt.f32")
+            let enc = Shell.run(
+                ff,
+                [
+                    "-y", "-hide_banner", "-i", src, "-ac", "1", "-ar", "16000",
+                    "-f", "f32le", pcm.path,
+                ], timeout: timeout)
+            let prev = res.log
+            if enc.status == 0 {
+                res = Transcriber.viaLocal(pcm: pcm, model: m, language: tc.language)
+            } else {
+                res = STTClient.Result(error: "ffmpeg exit \(enc.status)", log: "ffmpeg fail; ")
+            }
+            res.log = prev + res.log
+            try? fm.removeItem(at: pcm)
+        }
+
+        switch plan {
+        case .server(let model):
+            runServer(model)
+            // Server down mid-way (auto mode) -> local model if we have one.
+            if res.text == nil, tc.mode == "auto",
+                let m = LocalModel.pick(tc.localModel, language: tc.language)
+            {
+                runLocal(m)
+            }
+        case .local(let m):
+            runLocal(m)
+        case .none:
+            break
+        }
+        if res.text == nil && legacy {
+            if !fm.fileExists(atPath: paths.sttTemp.path) {
+                _ = Shell.run(
+                    ff,
+                    [
+                        "-y", "-hide_banner", "-i", src, "-ac", "1", "-ar", "16000",
+                        "-c:a", "aac", "-b:a", "48k", paths.sttTemp.path,
+                    ], timeout: timeout)
+            }
+            let prev = res.log
+            res = STTClient.transcribe(
+                file: paths.sttTemp, providers: config.stt, timeout: config.sttTimeoutSec)
+            res.log = prev + res.log
+        }
+        try? fm.removeItem(at: paths.sttTemp)
+        guard let text = res.text else {
+            return STTOutcome(error: res.error, log: res.log)
+        }
+        try? text.write(to: paths.transcript, atomically: true, encoding: .utf8)
+        if let raw = res.raw { try? raw.write(to: paths.transcriptJSON) }
+        return STTOutcome(text: text, provider: res.provider, log: res.log)
+    }
+
     func retry(_ id: String, config: AppConfig) {
         guard !busy, let paths = lastPaths else { return }
         busy = true
@@ -401,8 +506,32 @@ final class Processor: ObservableObject {
                 } else {
                     self.set(id, .failed(r.log))
                 }
+            case "stt":
+                let src =
+                    FileManager.default.fileExists(atPath: paths.audioClean.path)
+                    ? paths.audioClean.path : paths.audioRaw.path
+                let ff = FFmpeg.resolve(config.ffmpegPath) ?? config.ffmpegPath
+                let dur = meta["duration_sec"] as? Double ?? 60
+                let r = Self.transcribe(
+                    src: src, paths: paths, config: config, ff: ff, timeout: 120 + dur * 3)
+                line = "RETRY STT: \(r.log)\n"
+                if let text = r.text {
+                    meta["stt_provider"] = r.provider
+                    var f = meta["files"] as? [String: Any] ?? [:]
+                    f["transcript"] = paths.transcript.lastPathComponent
+                    meta["files"] = f
+                    DispatchQueue.main.async {
+                        self.lastTranscript = text
+                        self.sttProvider = r.provider ?? ""
+                    }
+                    self.set(id, .done)
+                } else if let s = r.skipped {
+                    self.set(id, .skipped(s))
+                } else {
+                    self.set(id, .failed(r.error ?? T("ошибка", "error")))
+                }
             default:
-                self.set(id, .failed("повтор не поддерживается"))
+                self.set(id, .failed(T("повтор не поддерживается", "retry not supported")))
             }
             if !meta.isEmpty,
                 let data = try? JSONSerialization.data(
@@ -495,9 +624,9 @@ enum STTClient {
 
     static func transcribe(file: URL, providers: [STTProvider], timeout: TimeInterval) -> Result {
         var log = ""
-        var lastErr = "нет настроенных провайдеров"
+        var lastErr = T("нет настроенных провайдеров", "no providers configured")
         guard let audio = try? Data(contentsOf: file) else {
-            return Result(error: "нет файла", log: "no file")
+            return Result(error: T("нет файла", "no file"), log: "no file")
         }
         for p in providers where p.enabled {
             if p.apiKey.isEmpty || p.url.isEmpty {
@@ -565,7 +694,9 @@ enum STTClient {
             out = (d, (r as? HTTPURLResponse)?.statusCode ?? 0, e?.localizedDescription)
             sem.signal()
         }.resume()
-        if sem.wait(timeout: .now() + timeout + 5) == .timedOut { return (nil, 0, "таймаут") }
+        if sem.wait(timeout: .now() + timeout + 5) == .timedOut {
+            return (nil, 0, T("таймаут", "timeout"))
+        }
         session.finishTasksAndInvalidate()
         return out
     }
@@ -576,17 +707,20 @@ enum STTClient {
 // MARK: - Timed transcript via LLM proxy (Gemini Flash accepts mp3 as input_audio)
 
 enum Subtitles {
-    static let prompt =
+    static let prompt = T(
         "Транскрибируй это аудио на русском дословно. Разбей на фразы, перед каждой фразой "
-        + "поставь метку времени начала в формате [mm:ss]. Каждая фраза с новой строки. "
-        + "Ничего не добавляй от себя."
+            + "поставь метку времени начала в формате [mm:ss]. Каждая фраза с новой строки. "
+            + "Ничего не добавляй от себя.",
+        "Transcribe this audio verbatim in its original language. Split it into phrases and put "
+            + "the start timestamp in [mm:ss] format before each phrase. One phrase per line. "
+            + "Do not add anything of your own.")
 
     /// Sends mp3, writes `[mm:ss] phrase` text + SRT (end = next start, last = audio end).
     static func make(
         mp3: URL, timed: URL, srt: URL, duration: Double, config c: SubtitlesConfig
     ) -> (ok: Bool, log: String) {
         guard let data = try? Data(contentsOf: mp3), let u = URL(string: c.url) else {
-            return (false, "нет mp3/url")
+            return (false, T("нет mp3/url", "no mp3/url"))
         }
         let body: [String: Any] = [
             "model": c.model,
@@ -621,7 +755,9 @@ enum Subtitles {
             out = (d, (r as? HTTPURLResponse)?.statusCode ?? 0, e?.localizedDescription)
             sem.signal()
         }.resume()
-        if sem.wait(timeout: .now() + c.timeoutSec + 5) == .timedOut { return (false, "таймаут") }
+        if sem.wait(timeout: .now() + c.timeoutSec + 5) == .timedOut {
+            return (false, T("таймаут", "timeout"))
+        }
         session.finishTasksAndInvalidate()
 
         guard out.1 == 200, let d = out.0,
@@ -690,7 +826,7 @@ enum Uploader {
         source: String = "", tag: String = ""
     ) -> Result {
         guard let data = try? Data(contentsOf: file) else {
-            return Result(id: nil, log: "нет файла")
+            return Result(id: nil, log: T("нет файла", "no file"))
         }
         var fields: [String: String] = [:]
         if !source.isEmpty { fields["source"] = source }

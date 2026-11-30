@@ -214,7 +214,46 @@ func runUploadCommand(_ dirPath: String) -> Int32 {
     return 0
 }
 
+/// CLI: transcribe any audio/video file with the configured TRANSCRIPT settings.
+/// Usage: VideoDiary --stt <file> [local|server|auto] [model]
+func runSTTCommand(_ path: String, mode: String?, model: String?) -> Int32 {
+    var config = ConfigStore.load()
+    if let mode { config.transcription.mode = mode }
+    if let model {
+        if config.transcription.mode == "server" {
+            config.transcription.serverModel = model
+        } else {
+            config.transcription.localModel = model
+        }
+    }
+    let src = URL(fileURLWithPath: path)
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("vd-stt-\(UUID())")
+    try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let paths = LogPaths(dir: tmp, base: "cli")
+    let ff = FFmpeg.resolve(config.ffmpegPath) ?? config.ffmpegPath
+    let start = Date()
+    let r = Processor.transcribe(
+        src: src.path, paths: paths, config: config, ff: ff, timeout: 1800)
+    print(r.log)
+    guard let text = r.text else {
+        print("STT failed: \(r.skipped ?? r.error ?? "?")")
+        return 1
+    }
+    print(
+        String(
+            format: "OK via %@ (%.1f s)\n%@", r.provider ?? "?", Date().timeIntervalSince(start),
+            text))
+    return 0
+}
+
 let args = CommandLine.arguments
+if let i = args.firstIndex(of: "--stt"), i + 1 < args.count {
+    _ = NSApplication.shared  // NSSpellChecker in text fixers
+    let mode = i + 2 < args.count ? args[i + 2] : nil
+    let model = i + 3 < args.count ? args[i + 3] : nil
+    exit(runSTTCommand(args[i + 1], mode: mode, model: model))
+}
 if let i = args.firstIndex(of: "--upload"), i + 1 < args.count {
     exit(runUploadCommand(args[i + 1]))
 }
@@ -230,8 +269,10 @@ if let i = args.firstIndex(of: "--hud"), i + 1 < args.count {
     exit(runHUDCommand(args[i + 1]))
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.setActivationPolicy(.accessory)  // no Dock icon, only the floating orb
-app.run()
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.accessory)  // no Dock icon, only the floating orb
+    app.run()
+}

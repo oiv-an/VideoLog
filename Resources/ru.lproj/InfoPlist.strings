@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "VideoLog";
+"NSCameraUsageDescription" = "Запись видеодневника с камеры.";
+"NSMicrophoneUsageDescription" = "Запись звука для видеодневника.";
+"NSLocationUsageDescription" = "Город и погода в описании записи видеодневника.";
+"NSLocationWhenInUseUsageDescription" = "Город и погода в описании записи видеодневника.";

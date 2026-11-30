@@ -50,6 +50,8 @@ struct WindowDrag: ViewModifier {
 // MARK: - Floating orb
 
 struct OrbView: View {
+    /// Transparent window side around the 72 px orb (room for the glow).
+    static let canvas: CGFloat = 120
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var capture: CaptureManager
     @EnvironmentObject var processor: Processor
@@ -83,7 +85,11 @@ struct OrbView: View {
             }
         }
         .frame(width: 72, height: 72)
-        .shadow(color: color.opacity(0.7), radius: 8)
+        // Soft two-layer glow; the window is larger than the orb (OrbView.canvas) so the glow
+        // fades out fully instead of being clipped into a visible square.
+        .shadow(color: color.opacity(0.45), radius: 6)
+        .shadow(color: color.opacity(0.25), radius: 14)
+        .frame(width: OrbView.canvas, height: OrbView.canvas)
         .contentShape(Circle())
         // click + drag handled natively in OrbHostingView (AppDelegate.swift)
         .onAppear {
@@ -227,10 +233,13 @@ struct HUDView: View {
     @EnvironmentObject var processor: Processor
     @EnvironmentObject var context: ContextService
     @State private var blink = false
+    @ObservedObject private var ffmpeg = FFmpeg.shared
 
     var body: some View {
         VStack(spacing: 10) {
             header
+            // Preview has the same aspect as the output crop (WYSIWYG): the layer fills
+            // (aspectFill) = exactly the centered crop ffmpeg makes.
             ZStack {
                 PreviewView(session: capture.session)
                     .background(Color.black)
@@ -244,8 +253,11 @@ struct HUDView: View {
             }
             .clipShape(Rectangle())
             .overlay(Rectangle().stroke(capture.isRecording ? HUD.red : HUD.cyanDim, lineWidth: 1))
-            .frame(minHeight: 300)
+            .aspectRatio(FrameCrop.from(model.config.frame).ratio, contentMode: .fit)
+            .frame(maxWidth: .infinity, minHeight: 300)
+            .id(model.config.frame)
 
+            if ffmpeg.path == nil { ffmpegBanner }
             controls
             if !processor.steps.isEmpty { pipeline }
             footer
@@ -256,7 +268,47 @@ struct HUDView: View {
         .overlay(Rectangle().stroke(HUD.cyanDim, lineWidth: 1))
         .onAppear {
             withAnimation(.easeInOut(duration: 0.6).repeatForever()) { blink = true }
+            ffmpeg.refresh(model.config.ffmpegPath)
         }
+    }
+
+    /// ffmpeg is required for processing; not bundled -> one-click install or choose a path.
+    private var ffmpegBanner: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(T("⚠ FFMPEG НЕ НАЙДЕН", "⚠ FFMPEG NOT FOUND")).font(HUD.mono(11, .bold))
+                    .foregroundColor(HUD.amber)
+                Text(
+                    ffmpeg.status.isEmpty
+                        ? T(
+                            "Нужен для шумодава, mp4, HUD и mp3. Запись без него сохранится только как .mov.",
+                            "Needed for noise reduction, mp4, HUD and mp3. Without it only the .mov is kept."
+                        )
+                        : ffmpeg.status
+                )
+                .font(HUD.mono(9)).foregroundColor(HUD.cyanDim).lineLimit(2)
+            }
+            Spacer()
+            Button(ffmpeg.installing ? T("УСТАНОВКА…", "INSTALLING…") : T("УСТАНОВИТЬ", "INSTALL"))
+            {
+                ffmpeg.install { p in if let p { saveFFmpeg(p) } }
+            }
+            .disabled(ffmpeg.installing)
+            Button(T("УКАЗАТЬ ПУТЬ", "CHOOSE PATH")) {
+                ffmpeg.choose { p in if let p { saveFFmpeg(p) } }
+            }
+            .disabled(ffmpeg.installing)
+        }
+        .buttonStyle(.plain)
+        .font(HUD.mono(10, .bold))
+        .foregroundColor(HUD.cyan)
+        .padding(8)
+        .overlay(Rectangle().stroke(HUD.amber.opacity(0.7), lineWidth: 1))
+    }
+
+    private func saveFFmpeg(_ p: String) {
+        model.config.ffmpegPath = p
+        ConfigStore.save(model.config)
     }
 
     private var header: some View {
@@ -271,15 +323,25 @@ struct HUDView: View {
                 }
                 Text(
                     AppModel.dayFmt.string(from: Date())
-                        + "  ·  записей сегодня: \(model.todayCount)"
+                        + T("  ·  записей сегодня: ", "  ·  recordings today: ")
+                        + "\(model.todayCount)"
                 )
                 .font(HUD.mono(10)).foregroundColor(HUD.cyanDim)
+                if model.missedDays > 0 {
+                    Text(
+                        model.missedDays == 1
+                            ? T("⚠ ВЫ ВЧЕРА ПРОПУСТИЛИ ДЕНЬ", "⚠ YOU MISSED YESTERDAY")
+                            : T("⚠ ПРОПУЩЕНО ДНЕЙ ПОДРЯД: ", "⚠ DAYS MISSED IN A ROW: ")
+                                + "\(model.missedDays)"
+                    )
+                    .font(HUD.mono(11, .bold)).foregroundColor(HUD.amber)
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text(
                     context.place.map { "◎ " + $0.title + ($0.source == "ip" ? " (IP)" : "") }
-                        ?? "◎ поиск локации…"
+                        ?? T("◎ поиск локации…", "◎ locating…")
                 )
                 .font(HUD.mono(10)).foregroundColor(HUD.cyan)
                 Text(context.weather.map { "☁ " + $0.short } ?? "PANDORA · RDA LINK")
@@ -362,7 +424,7 @@ struct HUDView: View {
             .buttonStyle(.plain)
             .keyboardShortcut(.space, modifiers: [])
             .disabled(!capture.isRunning || (processor.busy && !capture.isRecording))
-            .help("Пробел — старт/стоп записи")
+            .help(T("Пробел — старт/стоп записи", "Space — start/stop recording"))
         }
     }
 
@@ -375,10 +437,10 @@ struct HUDView: View {
                     )
                     .frame(width: 44, alignment: .leading)
                     Text(s.title).font(HUD.mono(11)).foregroundColor(HUD.cyan)
-                    if case .failed = s.state, s.id == "upload" || s.id == "subs",
+                    if case .failed = s.state, s.id == "upload" || s.id == "subs" || s.id == "stt",
                         !processor.busy, !capture.isRecording
                     {
-                        HUDButton(title: "↻ ПОВТОРИТЬ", color: HUD.amber) {
+                        HUDButton(title: T("↻ ПОВТОРИТЬ", "↻ RETRY"), color: HUD.amber) {
                             processor.retry(s.id, config: model.config)
                         }
                     }
@@ -399,14 +461,17 @@ struct HUDView: View {
             }
             if !processor.busy, processor.lastDir != nil {
                 HStack(spacing: 8) {
-                    Text("ЗВУК A/B").font(HUD.mono(10)).foregroundColor(HUD.cyanDim)
+                    Text(T("ЗВУК A/B", "AUDIO A/B")).font(HUD.mono(10)).foregroundColor(HUD.cyanDim)
                     HUDButton(
                         title: model.playing == "raw" ? "■ RAW" : "▶ RAW",
                         active: model.playing == "raw"
                     ) {
                         model.play("raw")
                     }
-                    .help("Только звук: исходная дорожка как записана (без обработки)")
+                    .help(
+                        T(
+                            "Только звук: исходная дорожка как записана (без обработки)",
+                            "Audio only: the original track as recorded (unprocessed)"))
                     HUDButton(
                         title: model.playing == "clean" ? "■ CLEAN" : "▶ CLEAN",
                         active: model.playing == "clean"
@@ -414,9 +479,12 @@ struct HUDView: View {
                         model.play("clean")
                     }
                     .help(
-                        "Только звук: после шумодава и выравнивания громкости (эта дорожка в mp4)")
+                        T(
+                            "Только звук: после шумодава и выравнивания громкости (эта дорожка в mp4)",
+                            "Audio only: after noise reduction and loudness (this track is in the mp4)"
+                        ))
                     Spacer()
-                    HUDButton(title: "ПАПКА") { model.openFolder() }
+                    HUDButton(title: T("ПАПКА", "FOLDER")) { model.openFolder() }
                 }
                 .padding(.top, 4)
                 if !processor.lastTranscript.isEmpty {

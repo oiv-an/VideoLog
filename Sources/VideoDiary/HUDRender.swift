@@ -112,14 +112,18 @@ extension HUDLines {
     }
 }
 
-/// Size for the HUD version: source size, downscaled to max 1080 px height, even numbers.
+/// Size for the HUD version: source size, short side downscaled to max 1080 px, even numbers
+/// (16:9 → 1920×1080, 1:1 → 1080×1080, 9:16 → 1080×1920).
 func hudTargetSize(for video: URL) -> CGSize {
     let track = AVURLAsset(url: video).tracks(withMediaType: .video).first
     var sz =
         track.map { $0.naturalSize.applying($0.preferredTransform) }
         ?? CGSize(width: 1920, height: 1080)
     sz = CGSize(width: abs(sz.width), height: abs(sz.height))
-    if sz.height > 1080 { sz = CGSize(width: sz.width * 1080 / sz.height, height: 1080) }
+    let short = min(sz.width, sz.height)
+    if short > 1080 {
+        sz = CGSize(width: sz.width * 1080 / short, height: sz.height * 1080 / short)
+    }
     func even(_ v: CGFloat) -> CGFloat { CGFloat(Int(v) / 2 * 2) }
     return CGSize(width: even(sz.width), height: even(sz.height))
 }

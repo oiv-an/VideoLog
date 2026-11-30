@@ -21,9 +21,10 @@ struct LifeTrendConfig: Codable {
     /// Sent as multipart field `tag`: LifeTrend puts it at the very start of the diary note.
     var tag: String
 
+    /// Public defaults: OFF. Ivan's existing config.json keeps his own values.
     static let defaults = LifeTrendConfig(
-        enabled: true, url: "https://lifetrend.ivol.pro/v1/api/dji/audio",
-        apiKey: "", timeoutSec: 300, source: "videodiary", tag: "#видеодневник")
+        enabled: false, url: "",
+        apiKey: "", timeoutSec: 300, source: "videolog", tag: "")
 
     init(
         enabled: Bool, url: String, apiKey: String, timeoutSec: Double, source: String, tag: String
@@ -58,9 +59,10 @@ struct SubtitlesConfig: Codable {
     var model: String
     var timeoutSec: Double
 
+    /// Public defaults: OFF. Ivan's existing config.json keeps his own values.
     static let defaults = SubtitlesConfig(
-        enabled: true, url: "https://prox.ivol.pro/v1/chat/completions",
-        apiKey: "", model: "gemini-3.8-flash", timeoutSec: 300)
+        enabled: false, url: "https://api.openai.com/v1/chat/completions",
+        apiKey: "", model: "gpt-4o-audio-preview", timeoutSec: 300)
 }
 
 /// App configuration. Lives outside the repo: ~/.config/videodiary/config.json (chmod 600, contains keys).
@@ -69,6 +71,14 @@ struct AppConfig: Codable {
     /// HEVC bitrate of the HUD version (hardware encoder). 3M ≈ 22 MB per minute at 1080p.
     var hudBitrate: String = "3M"
     var subtitles: SubtitlesConfig = .defaults
+    /// TRANSCRIPT step: server URL (VoiceCapture / own / OpenAI) and/or local models.
+    var transcription: TranscriptionConfig = .defaults
+    /// Output framing: "landscape" (full 16:9 frame, stream copy) | "square" | "vertical" (center crop).
+    var frame: String = FrameCrop.landscape.rawValue
+    /// First-run wizard finished. Existing configs (Ivan) count as done.
+    var setupDone: Bool = false
+    /// Start at login (+ restart after crash) via the bundled LaunchAgent.
+    var launchAtLogin: Bool = true
     var outputRoot: String
     var fallbackRoot: String
     var ffmpegPath: String
@@ -83,25 +93,17 @@ struct AppConfig: Codable {
         + "acompressor=threshold=0.1:ratio=3:attack=5:release=150:makeup=1.5,"
         + "loudnorm=I=-16:TP=-1.5:LRA=9"
 
+    static let defaultRoot = NSHomeDirectory() + "/Movies/VideoLog"
+
+    /// Defaults for a NEW user (no config file yet). Ivan's file overrides every field.
     static let defaults = AppConfig(
-        outputRoot: "/Volumes/ACASIS RAID0/YandexDisk/VIDEO/VideoDiary",
-        fallbackRoot: NSHomeDirectory() + "/Movies/VideoDiary",
-        ffmpegPath: "/opt/homebrew/bin/ffmpeg",
+        outputRoot: defaultRoot,
+        fallbackRoot: defaultRoot,
+        ffmpegPath: "",
         keepOriginalMov: false,
         audioFilter: defaultFilter,
         sttTimeoutSec: 600,
-        stt: [
-            STTProvider(
-                name: "GigaAM", enabled: true,
-                url: "http://127.0.0.1:8790/v1/audio/transcriptions",
-                apiKey: "",  // set in ~/.config/videodiary/config.json, never in source
-                model: "gigaam-int8", language: nil),
-            STTProvider(
-                name: "Groq", enabled: true,
-                url: "https://api.groq.com/openai/v1/audio/transcriptions",
-                apiKey: "",
-                model: "whisper-large-v3-turbo", language: "ru"),
-        ]
+        stt: []  // legacy extra cloud providers (fallback after `transcription`)
     )
 
     init(
@@ -134,6 +136,54 @@ struct AppConfig: Codable {
         hudBitrate = try c.decodeIfPresent(String.self, forKey: .hudBitrate) ?? "3M"
         subtitles =
             try c.decodeIfPresent(SubtitlesConfig.self, forKey: .subtitles) ?? .defaults
+        transcription =
+            try c.decodeIfPresent(TranscriptionConfig.self, forKey: .transcription) ?? .defaults
+        // A config file written before the wizard existed = configured user (Ivan).
+        setupDone = try c.decodeIfPresent(Bool.self, forKey: .setupDone) ?? true
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? true
+        frame = try c.decodeIfPresent(String.self, forKey: .frame) ?? FrameCrop.landscape.rawValue
+    }
+}
+
+/// Frame crop of the final video. The live preview uses the same aspect, so it is WYSIWYG.
+enum FrameCrop: String, CaseIterable, Identifiable {
+    case landscape, square, vertical
+
+    var id: String { rawValue }
+    static func from(_ s: String) -> FrameCrop { FrameCrop(rawValue: s) ?? .landscape }
+
+    var ratio: CGFloat {
+        switch self {
+        case .landscape: return 16.0 / 9.0
+        case .square: return 1
+        case .vertical: return 9.0 / 16.0
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .landscape: return "16:9"
+        case .square: return "1:1"
+        case .vertical: return "9:16"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .landscape: return T("Горизонтальный 16:9 — весь кадр", "Landscape 16:9 — full frame")
+        case .square: return T("Квадрат 1:1 — по центру", "Square 1:1 — centered")
+        case .vertical: return T("Вертикальный 9:16 — по центру", "Vertical 9:16 — centered")
+        }
+    }
+
+    /// ffmpeg crop filter (centered, even dimensions); nil = keep the original frame.
+    var ffmpegCrop: String? {
+        switch self {
+        case .landscape: return nil
+        case .square: return "crop=w='trunc(min(iw,ih)/2)*2':h='trunc(min(iw,ih)/2)*2'"
+        case .vertical:
+            return "crop=w='trunc(min(iw,ih*9/16)/2)*2':h='trunc(min(ih,iw*16/9)/2)*2'"
+        }
     }
 }
 
@@ -142,21 +192,28 @@ enum ConfigStore {
         ".config/videodiary")
     static let file = dir.appendingPathComponent("config.json")
 
-    static func load() -> AppConfig {
+    /// Persist the whole config (keeps chmod 600: it contains API keys).
+    static func save(_ cfg: AppConfig) {
         let fm = FileManager.default
-        if let data = try? Data(contentsOf: file),
-            let cfg = try? JSONDecoder().decode(AppConfig.self, from: data)
-        {
-            return cfg
-        }
-        let cfg = AppConfig.defaults
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         if let data = try? enc.encode(cfg) {
-            try? data.write(to: file)
+            try? data.write(to: file, options: .atomic)
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         }
-        return cfg
+    }
+
+    /// Never overwrites an existing (possibly unreadable) config: a broken file must not wipe
+    /// the stored API keys. New users get defaults in memory; the wizard saves them.
+    static func load() -> AppConfig {
+        if let data = try? Data(contentsOf: file) {
+            if let cfg = try? JSONDecoder().decode(AppConfig.self, from: data) { return cfg }
+            NSLog("VideoDiary: config.json unreadable, using defaults without saving")
+            var cfg = AppConfig.defaults
+            cfg.setupDone = true
+            return cfg
+        }
+        return AppConfig.defaults
     }
 }

@@ -2,20 +2,25 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>VideoDiary</string>
-    <key>CFBundleDisplayName</key><string>Video Log</string>
+    <key>CFBundleName</key><string>VideoLog</string>
+    <key>CFBundleDisplayName</key><string>VideoLog</string>
     <key>CFBundleIdentifier</key><string>pro.ivol.videodiary</string>
     <key>CFBundleExecutable</key><string>VideoDiary</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>100</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array><string>en</string><string>ru</string></array>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
+    <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSCameraUsageDescription</key><string>Запись видеодневника с камеры.</string>
-    <key>NSMicrophoneUsageDescription</key><string>Запись звука для видеодневника.</string>
-    <key>NSLocationUsageDescription</key><string>Город и погода в описании записи видеодневника.</string>
-    <key>NSLocationWhenInUseUsageDescription</key><string>Город и погода в описании записи видеодневника.</string>
+    <key>NSHumanReadableCopyright</key><string>© 2026 Ivan Olyanskiy. MIT License.</string>
+    <key>NSCameraUsageDescription</key><string>Records your video diary from the camera.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Records sound for your video diary.</string>
+    <key>NSLocationUsageDescription</key><string>City and weather in the clip description.</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>City and weather in the clip description.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key><true/>
