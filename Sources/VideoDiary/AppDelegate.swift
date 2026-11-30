@@ -349,10 +349,27 @@ final class AppModel: ObservableObject {
         capture?.setTargetRatio(f.ratio)
     }
 
-    /// Rule-of-thirds grid over the preview (Ivan: align the eyes on the upper line).
+    /// Rule-of-thirds grid over the LIVE PREVIEW only (never in the processed video / HUD
+    /// render). Ivan: click → shows for 10 s with a countdown, then disappears by itself.
+    static let gridSeconds = 10
+    @Published var gridLeft = 0  // > 0 = grid visible, seconds left
+    private var gridTimer: Timer?
+
     func toggleGrid() {
-        config.showGrid.toggle()
-        ConfigStore.save(config)
+        if gridLeft > 0 { return hideGrid() }  // click while visible = hide now
+        gridLeft = Self.gridSeconds
+        gridTimer?.invalidate()
+        gridTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.gridLeft -= 1
+            if self.gridLeft <= 0 { self.hideGrid() }
+        }
+    }
+
+    func hideGrid() {
+        gridTimer?.invalidate()
+        gridTimer = nil
+        gridLeft = 0
     }
 
     /// EXPERIMENTAL face framing toggle from the recorder.
@@ -448,6 +465,7 @@ final class AppModel: ObservableObject {
             return
         }
         guard !processor.busy else { return }
+        hideGrid()  // alignment aid only — gone once recording starts
         stopPlayback()
         refreshDay()
         let now = Date()

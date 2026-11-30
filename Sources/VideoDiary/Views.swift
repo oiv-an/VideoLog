@@ -326,7 +326,9 @@ struct HUDView: View {
                 )
                 .background(Color.black)
                 Scanlines()
-                if model.config.showGrid {
+                // Grid = SwiftUI overlay above the preview layer: it never reaches the camera
+                // stream, the .mov or the HUD render (HUDRender draws its own overlay).
+                if model.gridLeft > 0 {
                     ThirdsGrid()
                 } else {
                     Reticle()
@@ -590,13 +592,17 @@ struct HUDView: View {
                 HUDButton(title: "✕") { model.setFaceFraming(false) }
                     .help(T("Выключить «лицо по центру»", "Turn face framing off"))
             }
-            HUDButton(title: "# " + T("СЕТКА", "GRID"), active: model.config.showGrid) {
+            HUDButton(
+                title: "# " + T("СЕТКА", "GRID") + (model.gridLeft > 0 ? " \(model.gridLeft)" : ""),
+                active: model.gridLeft > 0
+            ) {
                 model.toggleGrid()
             }
             .help(
                 T(
-                    "Сетка третей: глаза — на верхнюю линию. Только в превью, в запись не попадает.",
-                    "Rule-of-thirds grid: eyes on the upper line. Preview only, not recorded."))
+                    "Сетка третей на 10 секунд: глаза — на верхнюю линию. Только в превью, в видео не попадает.",
+                    "Rule-of-thirds grid for 10 s: eyes on the upper line. Preview only, never in the video."
+                ))
         }
         .disabled(capture.isRecording)
         .opacity(capture.isRecording ? 0.5 : 1)
