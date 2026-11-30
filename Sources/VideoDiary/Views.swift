@@ -20,6 +20,19 @@ func fmtTime(_ t: TimeInterval) -> String {
     return String(format: "%02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
 }
 
+/// Native window drag area: an AppKit view placed BEHIND the header. Any mouse-down that no
+/// button takes (empty space, labels with hit testing off) starts `performDrag` — the same
+/// drag macOS uses for title bars: no lost clicks, follows the cursor exactly (Ivan 06:51).
+struct WindowDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    }
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ v: DragView, context: Context) {}
+}
+
 /// Moves a window by dragging, without breaking taps on SwiftUI content.
 struct WindowDrag: ViewModifier {
     // Window is captured once at drag start; looking it up by cursor position lost it
@@ -317,6 +330,9 @@ struct HUDView: View {
     var body: some View {
         VStack(spacing: 10) {
             header.fixedSize(horizontal: false, vertical: true)  // header never grows in height
+                // whole header strip (except buttons) drags the window natively
+                .padding(.vertical, 4)
+                .background(WindowDragArea())
             // Preview has the same aspect as the output crop (WYSIWYG): the layer fills
             // (aspectFill) = exactly the centered crop ffmpeg makes.
             ZStack {
@@ -427,15 +443,10 @@ struct HUDView: View {
                     .font(HUD.mono(11, .bold)).foregroundColor(HUD.amber)
                 }
             }
-            .contentShape(Rectangle())
-            .modifier(WindowDrag())
-            // Drag area between title and buttons. The drag gesture is NOT on the buttons:
-            // a parent DragGesture turned a slightly shaky click into a "drag" and ate it.
-            // Spacer (NOT Color.clear): Color is greedy vertically too — in 1.0.11/1.0.12 it
-            // blew the header up to fill the whole window (huge empty frame, Ivan 06:27/06:30).
-            Spacer(minLength: 10).frame(height: 30)
-                .contentShape(Rectangle())
-                .modifier(WindowDrag())
+            .allowsHitTesting(false)  // clicks fall through to WindowDragArea → drag
+            // Spacer (NOT Color.clear): Color is greedy vertically — in 1.0.11/1.0.12 it blew
+            // the header up to half the window (Ivan 06:27/06:30).
+            Spacer(minLength: 10)
             VStack(alignment: .trailing, spacing: 2) {
                 Text(
                     context.place.map { "◎ " + $0.title + ($0.source == "ip" ? " (IP)" : "") }

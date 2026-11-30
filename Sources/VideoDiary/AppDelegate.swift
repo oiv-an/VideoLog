@@ -7,6 +7,14 @@ import SwiftUI
 final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+    // AppKit keeps windows below the menu bar and pushes tall ones down; Ivan wants to move
+    // the recorder freely («выше не могу поднять окно»). Only keep ~40 px of it on screen.
+    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect {
+        guard let s = (screen ?? self.screen ?? NSScreen.main)?.frame else { return r }
+        var f = r
+        f.origin.y = min(f.origin.y, s.maxY - 40)  // title strip can't vanish above the screen
+        return f
+    }
 }
 
 /// HUD content: the first click on an inactive panel goes straight to the button
@@ -227,8 +235,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return hypot(dx, dy)
         }
         guard let screen = NSScreen.screens.min(by: { dist($0) < dist($1) }) else { return }
+        // Only rescue windows that are mostly off-screen (monitor unplugged); a recorder pushed
+        // partly above / below by the user stays where he put it.
+        if screen.frame.intersection(f).height >= min(120, f.height) { return }
         let v = screen.visibleFrame
-        if v.contains(f) { return }
         let x = min(max(f.minX, v.minX), v.maxX - f.width)
         let y = min(max(f.minY, v.minY), v.maxY - f.height)
         win.setFrameOrigin(NSPoint(x: x, y: y))
