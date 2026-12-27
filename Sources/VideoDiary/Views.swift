@@ -145,10 +145,19 @@ final class CropPreviewNSView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    private var laidOutSize: CGSize = .zero
+
     override func layout() {
         super.layout()
         CATransaction.begin()
-        CATransaction.setAnimationDuration(0.35)
+        // Smooth only for face-crop moves. A size change must follow the window edge at once:
+        // with the animation the video lagged behind the cursor while resizing.
+        if bounds.size != laidOutSize {
+            laidOutSize = bounds.size
+            CATransaction.setDisableActions(true)
+        } else {
+            CATransaction.setAnimationDuration(0.35)
+        }
         if let c = crop, c.width > 0, c.height > 0 {
             preview.videoGravity = .resize
             let W = bounds.width / c.width
@@ -318,28 +327,6 @@ struct DevicePicker: View {
 
 // MARK: - Main HUD panel
 
-/// Limits the height offered to the content but still hugs it. Not `.frame(maxHeight:)`: that
-/// one takes all offered height and leaves an empty frame around a shorter (16:9) recorder.
-struct HeightCap: Layout {
-    var maxHeight: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let v = subviews.first else { return .zero }
-        let h = min(proposal.height ?? .infinity, maxHeight)
-        return v.sizeThatFits(ProposedViewSize(width: proposal.width, height: h))
-    }
-
-    func placeSubviews(
-        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-    ) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
-    }
-}
-
-extension View {
-    func heightCapped(_ h: CGFloat) -> some View { HeightCap(maxHeight: h) { self } }
-}
-
 struct HUDView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var capture: CaptureManager
@@ -380,7 +367,9 @@ struct HUDView: View {
             .clipShape(Rectangle())
             .overlay(Rectangle().stroke(capture.isRecording ? HUD.red : HUD.cyanDim, lineWidth: 1))
             .aspectRatio(FrameCrop.from(model.config.frame).ratio, contentMode: .fit)
-            .frame(maxWidth: .infinity, minHeight: 300)
+            // The user sets the window size freely; the preview area takes all spare room and
+            // the video is fitted inside it.
+            .frame(maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
             // NO .id(frame) here: recreating AVCaptureVideoPreviewLayer on the main thread while
             // the capture queue reconfigures the session deadlocks the app. The layer just resizes.
 
@@ -389,12 +378,17 @@ struct HUDView: View {
             if !processor.steps.isEmpty { pipeline }
             footer
         }
+        // REQUIRED: NSHostingView derives the window's minimum height from the minimum width.
+        // Without a floor the texts wrap into a one-word column and the minimum height becomes
+        // 1060+ pt: the window could not be made smaller and grew back after every correction.
+        // max = infinity: the background fills the whole window, no transparent rest around it.
+        .frame(minWidth: 592, maxWidth: .infinity, maxHeight: .infinity)  // + padding = 620
         .padding(14)
         .background(HUD.bg)
         .overlay(CornerBrackets(len: 26).stroke(HUD.cyan.opacity(0.8), lineWidth: 2))
         .overlay(Rectangle().stroke(HUD.cyanDim, lineWidth: 1))
-        // 9:16 at full width is taller than the screen: the preview shrinks, buttons stay visible.
-        .heightCapped(model.hudMaxHeight)
+        // Never taller than the screen, so the header and the record button stay reachable.
+        .frame(maxHeight: model.hudMaxHeight)
         .focusEffectDisabled()  // no blue focus ring on the header buttons
         .onAppear {
             withAnimation(.easeInOut(duration: 0.6).repeatForever()) { blink = true }

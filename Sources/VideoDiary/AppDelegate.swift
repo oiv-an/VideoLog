@@ -270,15 +270,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private var lastHUDHeight: CGFloat = 0
-    /// Content changed the window height (frame switch, pipeline steps): keep it all visible.
-    private func hudResized() {
-        guard let hudPanel else { return }
-        let h = hudPanel.frame.height
-        let grew = h > lastHUDHeight + 1
-        lastHUDHeight = h
-        // Mouse down = the user is resizing / dragging right now, do not fight the cursor.
-        if NSEvent.pressedMouseButtons != 0 { return }
-        clamp(hudPanel, fully: grew)
+    private var settling = false
+    private var screenChanged = false
+    /// Call after any resize or screen change. Waits for the layout and for the mouse button to
+    /// be released (never fights the cursor), then brings the window back if it does not fit.
+    /// The size itself belongs to the user: no snapping to the content, the video adapts.
+    private func settleHUD() {
+        if settling { return }
+        settling = true
+        settleLater(byUser: false)
+    }
+
+    private func settleLater(byUser: Bool) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
+            if NSEvent.pressedMouseButtons != 0 { return self.settleLater(byUser: true) }
+            self.settling = false
+            guard let win = self.hudPanel else { return }
+            // Grown by its own content (pipeline steps) or moved to another screen → keep every
+            // edge visible. Resized / dragged by the user within one screen → only make sure it
+            // fits and the header is reachable.
+            let grew = win.frame.height > self.lastHUDHeight + 1
+            self.clamp(win, fully: self.screenChanged || (grew && !byUser))
+            self.screenChanged = false
+            self.updateHUDCap()
+            self.lastHUDHeight = win.frame.height
+        }
     }
 
     private func ensureOnScreen() {
@@ -360,12 +377,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSWindow.didResizeNotification, object: hudPanel, queue: .main
         ) { [weak self] _ in
             // Next runloop turn: never move the window from inside its own layout pass.
-            DispatchQueue.main.async { self?.hudResized() }
+            DispatchQueue.main.async { self?.settleHUD() }
         }
         nc.addObserver(
             forName: NSWindow.didChangeScreenNotification, object: hudPanel, queue: .main
         ) { [weak self] _ in
-            DispatchQueue.main.async { self?.updateHUDCap() }
+            DispatchQueue.main.async {
+                self?.screenChanged = true
+                self?.settleHUD()
+            }
         }
     }
 
