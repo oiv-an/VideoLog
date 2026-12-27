@@ -9,6 +9,7 @@
 
 A one-button video diary for macOS. A small orb sits on the right edge of your screen. Click it, press **Record**, talk, press **Stop**. VideoLog does the rest:
 
+- frames the shot: 16:9, 1:1 or 9:16, with optional smooth face follow,
 - cleans up the sound (RNNoise noise reduction + loudness normalization),
 - saves an `mp4` and a version with an on-screen HUD (date, day number, city, weather),
 - makes an `mp3`,
@@ -39,6 +40,22 @@ Updates install from inside the app (↻ button in the recorder, or right-click 
 - *No camera image / "no access"*: System Settings → Privacy & Security → Camera / Microphone → turn on **VideoLog**.
 - *No mp4 / HUD / mp3 after recording*: FFmpeg is missing — click **INSTALL** in the yellow banner of the recorder.
 - *City shows "(IP)"*: location access is off; allow it in Privacy & Security → Location Services (optional).
+
+## Camera and framing
+
+Everything is in the recorder window. Resize it from any edge or corner: the video adapts, and the preview shows exactly what ends up in the mp4.
+
+- **Camera and resolution**: pick any connected camera and its resolution. *Auto* takes the best one for the chosen frame. The choice is remembered for each camera.
+- **Frame**: 16:9, 1:1 or 9:16. Square and vertical videos are cut out of the camera picture, so 4K gives the sharpest 9:16.
+- **Face framing (beta)**:
+
+| Button   | What it does                                                               |
+| -------- | -------------------------------------------------------------------------- |
+| **FACE** | Centers your face for 15 seconds, then locks the frame.                    |
+| **∞**    | Follows your face smoothly all the time, also while recording.             |
+| **✕**    | Off: the frame stays in the center.                                        |
+
+- **Grid**: rule-of-thirds lines for 10 seconds, only in the preview.
 
 ## Speech recognition
 
@@ -84,6 +101,7 @@ MIT — see [LICENSE](LICENSE). Models and FFmpeg are downloaded separately unde
 
 Видеодневник для macOS в одну кнопку. Справа на экране висит кружок: клик → «Запись» → говорите → «Стоп». Дальше VideoLog всё сделает сам:
 
+- выстроит кадр: 16:9, 1:1 или 9:16, по желанию с плавным слежением за лицом;
 - почистит звук (шумодав RNNoise + нормализация громкости);
 - сохранит `mp4` и версию с HUD (дата, номер дня, город, погода);
 - сделает `mp3`;
@@ -112,6 +130,22 @@ MIT — see [LICENSE](LICENSE). Models and FFmpeg are downloaded separately unde
 - *Нет картинки с камеры / «нет доступа»*: Системные настройки → Конфиденциальность и безопасность → Камера / Микрофон → включите **VideoLog**.
 - *После записи нет mp4 / HUD / mp3*: не установлен FFmpeg — нажмите **УСТАНОВИТЬ** в жёлтой плашке окна записи.
 - *У города пометка «(IP)»*: выключен доступ к геолокации, включите в «Службы геолокации» (по желанию).
+
+## Камера и кадр
+
+Всё находится в окне записи. Его размер меняется за любой край или угол: видео подстраивается, а превью показывает ровно то, что попадёт в mp4.
+
+- **Камера и разрешение**: любая подключённая камера и её разрешение. «Авто» берёт лучшее для выбранного кадра. Выбор запоминается для каждой камеры.
+- **Кадр**: 16:9, 1:1 или 9:16. Квадрат и вертикаль вырезаются из картинки камеры, поэтому самое чёткое 9:16 получается из 4K.
+- **Лицо в кадре (бета)**:
+
+| Кнопка   | Что делает                                                      |
+| -------- | --------------------------------------------------------------- |
+| **ЛИЦО** | 15 секунд ставит лицо по центру, потом фиксирует кадр.          |
+| **∞**    | Плавно следит за лицом всё время, в том числе во время записи.  |
+| **✕**    | Выключено: кадр по центру.                                      |
+
+- **Сетка**: линии третей на 10 секунд, только в превью.
 
 ## Распознавание речи
 
