@@ -225,29 +225,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         exit(0)
     }
 
-    /// Moves a window fully onto the nearest screen if (partly) off-screen.
-    private func clamp(_ win: NSWindow?) {
-        guard let win, !NSScreen.screens.isEmpty else { return }
-        let f = win.frame
-        let center = NSPoint(x: f.midX, y: f.midY)
+    /// Screen closest to the window center (works for hidden / off-screen windows too).
+    private func nearestScreen(_ win: NSWindow) -> NSScreen? {
+        let center = NSPoint(x: win.frame.midX, y: win.frame.midY)
         func dist(_ s: NSScreen) -> CGFloat {
             let v = s.visibleFrame
             let dx = max(v.minX - center.x, 0, center.x - v.maxX)
             let dy = max(v.minY - center.y, 0, center.y - v.maxY)
             return hypot(dx, dy)
         }
-        guard let screen = NSScreen.screens.min(by: { dist($0) < dist($1) }) else { return }
-        // Only rescue windows that are mostly off-screen (monitor unplugged); a recorder pushed
-        // partly above / below by the user stays where he put it.
-        if screen.frame.intersection(f).height >= min(120, f.height) { return }
+        return NSScreen.screens.min(by: { dist($0) < dist($1) })
+    }
+
+    /// Moves a window onto the nearest screen if its header or most of it is off-screen.
+    /// `fully` = every edge must be visible.
+    private func clamp(_ win: NSWindow?, fully: Bool = false) {
+        guard let win, let screen = nearestScreen(win) else { return }
         let v = screen.visibleFrame
+        // Taller than the screen (old autosaved 9:16 frame): shrink first, otherwise either the
+        // header or the record button stays outside.
+        if win.frame.height > v.height {
+            var r = win.frame
+            r.size.height = v.height - 16
+            r.origin.y = v.minY + 8
+            win.setFrame(r, display: win.isVisible)
+        }
+        let f = win.frame
+        // A recorder pushed partly above / below by the user stays where he put it, as long as
+        // the header (✕, drag strip) can still be reached.
+        let headerReachable = f.maxY <= screen.frame.maxY + 20
+        let mostlyVisible = screen.frame.intersection(f).height >= min(120, f.height)
+        if fully ? v.contains(f) : (headerReachable && mostlyVisible) { return }
         let x = min(max(f.minX, v.minX), v.maxX - f.width)
         let y = min(max(f.minY, v.minY), v.maxY - f.height)
         win.setFrameOrigin(NSPoint(x: x, y: y))
     }
 
+    /// The recorder may never be taller than its screen: a 9:16 preview at full window width
+    /// needs ~1300 pt and pushed the header with ✕ above the screen.
+    private func updateHUDCap() {
+        guard let hudPanel, let screen = nearestScreen(hudPanel) else { return }
+        let h = screen.visibleFrame.height - 16
+        if model.hudMaxHeight != h { model.hudMaxHeight = h }
+    }
+
+    private var lastHUDHeight: CGFloat = 0
+    /// Content changed the window height (frame switch, pipeline steps): keep it all visible.
+    private func hudResized() {
+        guard let hudPanel else { return }
+        let h = hudPanel.frame.height
+        let grew = h > lastHUDHeight + 1
+        lastHUDHeight = h
+        // Mouse down = the user is resizing / dragging right now, do not fight the cursor.
+        if NSEvent.pressedMouseButtons != 0 { return }
+        clamp(hudPanel, fully: grew)
+    }
+
     private func ensureOnScreen() {
         orbPanel?.setFrameOrigin(orbHome())
+        updateHUDCap()
         clamp(hudPanel)
         orbPanel?.orderFrontRegardless()
     }
@@ -316,7 +352,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hudPanel.contentView = host
         hudPanel.setFrameAutosaveName("VideoDiaryHUD")
         if !hudPanel.setFrameUsingName("VideoDiaryHUD") { hudPanel.center() }
+        updateHUDCap()
         clamp(hudPanel)
+        lastHUDHeight = hudPanel.frame.height
+        let nc = NotificationCenter.default
+        nc.addObserver(
+            forName: NSWindow.didResizeNotification, object: hudPanel, queue: .main
+        ) { [weak self] _ in
+            // Next runloop turn: never move the window from inside its own layout pass.
+            DispatchQueue.main.async { self?.hudResized() }
+        }
+        nc.addObserver(
+            forName: NSWindow.didChangeScreenNotification, object: hudPanel, queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async { self?.updateHUDCap() }
+        }
     }
 
     func toggleHUD() {
@@ -328,6 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.refreshDay()
             context.refresh()
             NSApp.activate(ignoringOtherApps: true)
+            updateHUDCap()
             clamp(hudPanel)
             hudPanel.makeKeyAndOrderFront(nil)
             capture.start()
@@ -342,6 +393,8 @@ final class AppModel: ObservableObject {
     @Published var todayCount = 0
     /// Consecutive calendar days without recordings right before today (0 = yesterday recorded).
     @Published var missedDays = 0
+    /// Recorder height limit = visible height of the screen it is on (set by AppDelegate).
+    @Published var hudMaxHeight: CGFloat = 800
     @Published var rootInUse = ""
     @Published var player: AVAudioPlayer?
     @Published var playing: String = ""  // "raw" | "clean" | ""

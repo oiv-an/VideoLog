@@ -318,6 +318,28 @@ struct DevicePicker: View {
 
 // MARK: - Main HUD panel
 
+/// Limits the height offered to the content but still hugs it. Not `.frame(maxHeight:)`: that
+/// one takes all offered height and leaves an empty frame around a shorter (16:9) recorder.
+struct HeightCap: Layout {
+    var maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let v = subviews.first else { return .zero }
+        let h = min(proposal.height ?? .infinity, maxHeight)
+        return v.sizeThatFits(ProposedViewSize(width: proposal.width, height: h))
+    }
+
+    func placeSubviews(
+        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+extension View {
+    func heightCapped(_ h: CGFloat) -> some View { HeightCap(maxHeight: h) { self } }
+}
+
 struct HUDView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var capture: CaptureManager
@@ -371,6 +393,8 @@ struct HUDView: View {
         .background(HUD.bg)
         .overlay(CornerBrackets(len: 26).stroke(HUD.cyan.opacity(0.8), lineWidth: 2))
         .overlay(Rectangle().stroke(HUD.cyanDim, lineWidth: 1))
+        // 9:16 at full width is taller than the screen: the preview shrinks, buttons stay visible.
+        .heightCapped(model.hudMaxHeight)
         .focusEffectDisabled()  // no blue focus ring on the header buttons
         .onAppear {
             withAnimation(.easeInOut(duration: 0.6).repeatForever()) { blink = true }
