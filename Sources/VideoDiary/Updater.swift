@@ -2,11 +2,13 @@ import AppKit
 import Foundation
 
 /// Self-updater backed by GitHub Releases (base: VoiceCapture Updater, same author).
-/// - Checks `releases/latest` once a day (and on demand).
-/// - Window «Что нового» with release notes.
-/// - «Обновить и перезапустить»: download zip → unpack → verify bundle id/version → detached
-///   script swaps the .app in place and relaunches (via launchd if our LaunchAgent is loaded).
-/// - Never interrupts a recording or processing: install waits until the app is idle.
+/// - Updates by itself, without windows (same scheme as VideoShot): checks after launch and once a
+///   day, downloads the zip, verifies bundle id, version and the Developer ID team, waits until
+///   nobody uses the app or the Mac, then a detached script swaps the .app in place and relaunches
+///   it (via launchd if our LaunchAgent is loaded).
+/// - The header button / menu open the window «Что нового» with «Обновить и перезапустить» for
+///   those who do not want to wait. A build made from source only gets this window.
+/// - Never interrupts a recording or processing.
 @MainActor
 final class Updater: NSObject, ObservableObject {
     static let shared = Updater()
@@ -38,9 +40,22 @@ final class Updater: NSObject, ObservableObject {
     private static let lastCheckKey = "UpdaterLastCheck"
     private static let skippedKey = "UpdaterSkippedVersion"
     private static let announcedKey = "UpdaterAnnouncedVersion"
+    private static let attemptVersionKey = "UpdaterAttemptVersion"
+    private static let attemptDateKey = "UpdaterAttemptDate"
+    /// Seconds without mouse and keyboard before the app may restart by itself.
+    private static let quietTime: TimeInterval = 60
+    /// Updates must be signed by the same Developer ID team as the official builds.
+    nonisolated private static let requirement =
+        "-R=anchor apple generic and certificate leaf[subject.OU] = \"DS7F734RRM\""
 
     /// Returns true when the app is recording/processing (update must wait).
     var isBusy: () -> Bool = { false }
+    /// Returns true when any window is open or work is running (automatic update must wait).
+    var isInUse: () -> Bool = { false }
+    /// Official build in an Applications folder: may replace itself.
+    private var automatic = false
+    private var installing = false
+    private var manualInstall = false
     private(set) var available: Release? {
         didSet { availableVersion = available?.version }
     }
@@ -53,37 +68,104 @@ final class Updater: NSObject, ObservableObject {
 
     /// Header button: show the update window for the known release, or check now.
     func openAvailable() {
-        if let r = available { showWindow(for: r) } else { check(userInitiated: true) }
+        if let r = available { showWindow(for: r) } else { checkNow() }
     }
 
     func start() {
-        // Quiet check right after launch (header button appears if a newer release exists),
-        // the once-a-day popup logic stays in checkIfDue.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.checkSilently() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkIfDue() }
+        Task { [weak self] in
+            let app = Bundle.main.bundleURL
+            if app.pathExtension == "app", app.path.contains("/Applications/") {
+                // A build made from source must not be replaced by the official one.
+                self?.automatic = (try? await Self.verifySignature(of: app)) != nil
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            await self?.routineCheck()
+        }
         let t = Timer(timeInterval: 60 * 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.checkIfDue() }
+            Task { @MainActor in
+                guard Self.elapsed(since: Self.lastCheckKey) >= Self.checkInterval else { return }
+                await self?.routineCheck()
+            }
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
 
-    /// Only updates `available` (no windows, no alerts).
-    private func checkSilently() {
-        Task {
-            if let r = try? await Self.fetchLatest() {
-                available = Self.isNewer(r.version, than: Self.currentVersion) ? r : nil
-            }
+    private static func elapsed(since key: String) -> TimeInterval {
+        Date().timeIntervalSince1970 - UserDefaults.standard.double(forKey: key)
+    }
+
+    /// After launch and once a day: installs a newer release by itself.
+    private func routineCheck() async {
+        guard !checking, !installing else { return }
+        checking = true
+        let latest: Release
+        do {
+            latest = try await Self.fetchLatest()
+            checking = false
+        } catch {
+            checking = false
+            NSLog("[Updater] %@", error.localizedDescription)
+            return
+        }
+        let d = UserDefaults.standard
+        d.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
+        guard Self.isNewer(latest.version, than: Self.currentVersion) else {
+            available = nil
+            return
+        }
+        available = latest
+        if automatic {
+            await installWhenIdle(latest)
+        } else if d.string(forKey: Self.skippedKey) != latest.version,
+            d.string(forKey: Self.announcedKey) != latest.version
+        {
+            d.set(latest.version, forKey: Self.announcedKey)
+            showWindow(for: latest)
         }
     }
 
-    private func checkIfDue() {
-        let last = UserDefaults.standard.double(forKey: Self.lastCheckKey)
-        guard Date().timeIntervalSince1970 - last >= Self.checkInterval else { return }
-        check(userInitiated: false)
+    private func installWhenIdle(_ release: Release) async {
+        let d = UserDefaults.standard
+        // If a swap failed, the old version starts again: do not try the same one in a loop.
+        if d.string(forKey: Self.attemptVersionKey) == release.version,
+            Self.elapsed(since: Self.attemptDateKey) < Self.checkInterval
+        {
+            return
+        }
+        installing = true
+        defer { installing = false }
+        let work = Self.workFolder()
+        do {
+            let newApp = try await Self.prepare(release, in: work)
+            NSLog("[Updater] %@ is ready, waiting for a quiet moment", release.version)
+            repeat {
+                while isInUse() || Self.secondsSinceInput() < Self.quietTime {
+                    try await Task.sleep(nanoseconds: 10_000_000_000)
+                }
+                // The wait may take days and macOS cleans the temp folder: check the app again.
+                try await Self.verifySignature(of: newApp)
+            } while isInUse()
+            if manualInstall { throw UpdateError.message("replaced by a manual update") }
+            d.set(release.version, forKey: Self.attemptVersionKey)
+            d.set(Date().timeIntervalSince1970, forKey: Self.attemptDateKey)
+            NSLog("[Updater] installing %@", release.version)
+            try Self.launchSwapScript(newApp: newApp, target: Bundle.main.bundleURL, work: work)
+            exit(0)  // SuccessfulExit: launchd does not restart the old binary; the script does.
+        } catch {
+            try? FileManager.default.removeItem(at: work)
+            NSLog("[Updater] automatic update: %@", error.localizedDescription)
+        }
     }
 
-    func check(userInitiated: Bool) {
+    private static func secondsSinceInput() -> TimeInterval {
+        // All bits set is kCGAnyInputEventType, which has no Swift name.
+        guard let anyInput = CGEventType(rawValue: ~0) else { return 0 }
+        return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
+    }
+
+    /// Menu / header / settings button.
+    func checkNow() {
         guard !checking else { return }
         checking = true
         Task {
@@ -93,22 +175,13 @@ final class Updater: NSObject, ObservableObject {
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
                 guard Self.isNewer(release.version, than: Self.currentVersion) else {
                     available = nil
-                    if userInitiated { showUpToDate() }
-                    return
+                    return showUpToDate()
                 }
                 available = release
-                let d = UserDefaults.standard
-                if userInitiated {
-                    showWindow(for: release)
-                } else if d.string(forKey: Self.skippedKey) != release.version,
-                    d.string(forKey: Self.announcedKey) != release.version
-                {
-                    d.set(release.version, forKey: Self.announcedKey)
-                    showWindow(for: release)
-                }
+                showWindow(for: release)
             } catch {
                 NSLog("[Updater] %@", error.localizedDescription)
-                if userInitiated { showError(error) }
+                showError(error)
             }
         }
     }
@@ -194,6 +267,30 @@ final class Updater: NSObject, ObservableObject {
     // MARK: Install
 
     func install(_ release: Release, progress: @escaping (String) -> Void) async throws {
+        progress(T("Скачивание \(release.version)…", "Downloading \(release.version)…"))
+        let work = Self.workFolder()
+        do {
+            let newApp = try await Self.prepare(release, in: work)
+            while isBusy() {
+                progress(T("Жду окончания записи/обработки…", "Waiting for recording/processing…"))
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+            progress(T("Перезапуск…", "Relaunching…"))
+            try Self.launchSwapScript(newApp: newApp, target: Bundle.main.bundleURL, work: work)
+        } catch {
+            try? FileManager.default.removeItem(at: work)
+            throw error
+        }
+        exit(0)  // SuccessfulExit: launchd does not restart the old binary; the script relaunches.
+    }
+
+    nonisolated private static func workFolder() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("VideoLogUpdate-\(UUID().uuidString)")
+    }
+
+    /// Downloads, unpacks and verifies the release. Runs off the main thread.
+    nonisolated private static func prepare(_ release: Release, in work: URL) async throws -> URL {
         let target = Bundle.main.bundleURL
         guard target.pathExtension == "app" else {
             throw UpdateError.message(T("Запущено не из .app", "Not running from an .app bundle"))
@@ -203,9 +300,6 @@ final class Updater: NSObject, ObservableObject {
             throw UpdateError.message(
                 T("Нет прав на запись в \(parent.path)", "No write access to \(parent.path)"))
         }
-        progress(T("Скачивание \(release.version)…", "Downloading \(release.version)…"))
-        let work = FileManager.default.temporaryDirectory
-            .appendingPathComponent("VideoLogUpdate-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         let (downloaded, response) = try await URLSession.shared.download(from: release.assetURL)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
@@ -213,9 +307,8 @@ final class Updater: NSObject, ObservableObject {
         }
         let zip = work.appendingPathComponent("update.zip")
         try FileManager.default.moveItem(at: downloaded, to: zip)
-        progress(T("Распаковка…", "Unpacking…"))
         let unpacked = work.appendingPathComponent("unpacked")
-        try Self.run("/usr/bin/ditto", ["-x", "-k", zip.path, unpacked.path])
+        try run("/usr/bin/ditto", ["-x", "-k", zip.path, unpacked.path])
         let apps = (try? FileManager.default.contentsOfDirectory(atPath: unpacked.path)) ?? []
         guard let appName = apps.first(where: { $0.hasSuffix(".app") }) else {
             throw UpdateError.message(T("В архиве нет приложения", "No app in the archive"))
@@ -229,14 +322,13 @@ final class Updater: NSObject, ObservableObject {
         else {
             throw UpdateError.message(T("Архив не прошёл проверку", "Archive failed verification"))
         }
-        try? Self.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", newApp.path])
-        while isBusy() {
-            progress(T("Жду окончания записи/обработки…", "Waiting for recording/processing…"))
-            try await Task.sleep(nanoseconds: 3_000_000_000)
-        }
-        progress(T("Перезапуск…", "Relaunching…"))
-        try Self.launchSwapScript(newApp: newApp, target: target, work: work)
-        exit(0)  // SuccessfulExit: launchd does not restart the old binary; the script relaunches.
+        try await verifySignature(of: newApp)
+        _ = try? run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", newApp.path])
+        return newApp
+    }
+
+    nonisolated private static func verifySignature(of app: URL) async throws {
+        try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", requirement, app.path])
     }
 
     private static func launchSwapScript(newApp: URL, target: URL, work: URL) throws {
@@ -251,10 +343,12 @@ final class Updater: NSObject, ObservableObject {
             while kill -0 "$PID" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.2; i=$((i+1)); done
             kill -9 "$PID" 2>/dev/null
             rm -rf "$DEST.old"
-            if mv "$DEST" "$DEST.old" && /usr/bin/ditto "$NEW" "$DEST"; then
-              rm -rf "$DEST.old"
-            else
-              rm -rf "$DEST"; mv "$DEST.old" "$DEST"
+            if mv "$DEST" "$DEST.old"; then
+              if /usr/bin/ditto "$NEW" "$DEST"; then
+                rm -rf "$DEST.old"
+              else
+                rm -rf "$DEST"; mv "$DEST.old" "$DEST"
+              fi
             fi
             /usr/bin/xattr -dr com.apple.quarantine "$DEST" 2>/dev/null
             if /bin/launchctl print "gui/$(id -u)/\(label)" >/dev/null 2>&1; then
@@ -274,7 +368,7 @@ final class Updater: NSObject, ObservableObject {
     }
 
     @discardableResult
-    private static func run(_ tool: String, _ args: [String]) throws -> Int32 {
+    nonisolated private static func run(_ tool: String, _ args: [String]) throws -> Int32 {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tool)
         p.arguments = args
@@ -302,11 +396,13 @@ final class Updater: NSObject, ObservableObject {
 
     private func startInstall(_ release: Release) {
         window?.setBusy(true, status: T("Подготовка…", "Preparing…"))
+        manualInstall = true
         Task {
             do {
                 try await install(release) { [weak self] s in self?.window?.setBusy(true, status: s)
                 }
             } catch {
+                manualInstall = false
                 window?.setBusy(
                     false, status: T("Ошибка: ", "Error: ") + error.localizedDescription)
             }

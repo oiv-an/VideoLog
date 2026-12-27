@@ -7,7 +7,11 @@ final class SettingsModel: ObservableObject {
     @Published var cfg: AppConfig
     @Published var serverStatus = ""
     @Published var serverModels: [String] = []
-    @Published var downloading: LocalModel?
+    @Published var downloading: LocalModel? {
+        didSet { Self.modelDownloadRunning = downloading != nil }
+    }
+    /// Read by the automatic update: it must not restart the app during a download.
+    static var modelDownloadRunning = false
     @Published var progress: Double = 0
     @Published var progressText = ""
     @Published var refreshTick = 0  // re-render model rows after downloads
@@ -397,7 +401,7 @@ struct SettingsView: View {
                 isOn: $s.cfg.launchAtLogin)
             HStack {
                 Button(T("Проверить обновления", "Check for updates")) {
-                    Updater.shared.check(userInitiated: true)
+                    Updater.shared.checkNow()
                 }
                 Spacer()
                 Button(T("Мастер первого запуска…", "First-run wizard…")) {

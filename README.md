@@ -33,7 +33,7 @@ Everything runs on your Mac. Nothing goes to the internet unless you turn it on 
 
 Done: the orb appears on the right edge of the screen. Click it to open the recorder, **Space** starts/stops recording. VideoLog starts at login by itself.
 
-Updates install from inside the app (↻ button in the recorder, or right-click the orb → *Check for updates*). An update never interrupts a recording or processing.
+VideoLog updates itself. It checks GitHub Releases after launch and once a day, verifies the signature of the new version and installs it when its windows are closed and nobody has used the Mac for a minute. A recording or processing is never interrupted. To update right away, press ↻ in the recorder or right-click the orb → *Check for updates*. A build you made from source does not update by itself.
 
 **If something doesn't work**
 
@@ -123,7 +123,7 @@ MIT — see [LICENSE](LICENSE). Models and FFmpeg are downloaded separately unde
 
 Всё: справа на экране появится кружок. Клик — окно записи, **Пробел** — старт/стоп. При входе в систему VideoLog запускается сам.
 
-Обновления ставятся из приложения (кнопка ↻ в окне записи или правый клик по кружку → «Проверить обновления»). Запись и обработку обновление не прерывает.
+VideoLog обновляется сам. Он проверяет GitHub Releases после запуска и раз в сутки, сверяет подпись новой версии и ставит её, когда окна приложения закрыты и за Mac минуту никто не работает. Запись и обработка не прерываются. Чтобы обновиться сразу, нажмите ↻ в окне записи или правой кнопкой по кружку → «Проверить обновления». Версия, собранная из исходников, сама не обновляется.
 
 **Если что-то не работает**
 

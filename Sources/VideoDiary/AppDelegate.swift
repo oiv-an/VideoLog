@@ -127,6 +127,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return false }
             return self.capture.isRecording || self.processor.busy
         }
+        Updater.shared.isInUse = { [weak self] in
+            guard let self else { return true }
+            let windows = [self.hudPanel, self.settingsHost.window, self.wizardHost.window]
+            return self.capture.isRecording || self.processor.busy || FFmpeg.shared.installing
+                || SettingsModel.modelDownloadRunning
+                || NSApp.modalWindow != nil
+                || windows.contains { $0.map { $0.isVisible || $0.isMiniaturized } ?? false }
+        }
         Updater.shared.start()
         if model.config.setupDone {
             Autostart.apply(enabled: model.config.launchAtLogin)
@@ -209,7 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuToggleHUD() { toggleHUD() }
     @objc private func menuOpenFolder() { NSWorkspace.shared.open(model.root()) }
     @objc private func menuSettings() { showSettings() }
-    @objc private func menuUpdates() { Updater.shared.check(userInitiated: true) }
+    @objc private func menuUpdates() { Updater.shared.checkNow() }
     @objc private func menuQuit() {
         if capture.isRecording || processor.busy {
             let a = NSAlert()

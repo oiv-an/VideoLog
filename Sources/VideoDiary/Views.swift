@@ -493,7 +493,7 @@ struct HUDView: View {
                 .help(T("Доступна новая версия — открыть обновление", "New version available"))
             }
             Button {
-                updater.check(userInitiated: true)
+                updater.checkNow()
             } label: {
                 Image(systemName: "arrow.triangle.2.circlepath").foregroundColor(HUD.cyan)
                     .padding(6).overlay(Rectangle().stroke(HUD.cyanDim, lineWidth: 1))
