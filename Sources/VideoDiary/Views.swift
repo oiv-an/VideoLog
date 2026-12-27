@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import Combine
 import SwiftUI
 
 // MARK: - Pandora HUD palette (Avatar / Jake Sully video log style)
@@ -119,9 +120,11 @@ struct PreviewView: NSViewRepresentable {
     let session: AVCaptureSession
     /// Normalized crop (top-left origin, video coords) to show; nil = centered aspect fill.
     var crop: CGRect? = nil
+    /// Crop movement at 60 Hz, past SwiftUI: the HUD is not re-rendered for it.
+    let cropMoved: PassthroughSubject<CGRect, Never>
 
     func makeNSView(context: Context) -> CropPreviewNSView {
-        CropPreviewNSView(session: session)
+        CropPreviewNSView(session: session, cropMoved: cropMoved)
     }
     func updateNSView(_ v: CropPreviewNSView, context: Context) {
         v.crop = crop
@@ -133,31 +136,33 @@ struct PreviewView: NSViewRepresentable {
 final class CropPreviewNSView: NSView {
     let preview: AVCaptureVideoPreviewLayer
     var crop: CGRect? {
-        didSet { if crop != oldValue { needsLayout = true } }
+        didSet { if crop != oldValue { placePreview() } }
     }
+    private var moves: AnyCancellable?
 
-    init(session: AVCaptureSession) {
+    init(session: AVCaptureSession, cropMoved: PassthroughSubject<CGRect, Never>) {
         preview = AVCaptureVideoPreviewLayer(session: session)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = true
         layer?.addSublayer(preview)
+        moves = cropMoved.sink { [weak self] r in
+            guard let self, self.crop != nil else { return }
+            self.crop = r
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private var laidOutSize: CGSize = .zero
-
     override func layout() {
         super.layout()
+        placePreview()
+    }
+
+    private func placePreview() {
         CATransaction.begin()
-        // Smooth only for face-crop moves. A size change must follow the window edge at once:
-        // with the animation the video lagged behind the cursor while resizing.
-        if bounds.size != laidOutSize {
-            laidOutSize = bounds.size
-            CATransaction.setDisableActions(true)
-        } else {
-            CATransaction.setAnimationDuration(0.35)
-        }
+        // No layer animation: the smooth movement comes from CaptureManager.motionTick, and a
+        // resize must follow the window edge at once.
+        CATransaction.setDisableActions(true)
         if let c = crop, c.width > 0, c.height > 0 {
             preview.videoGravity = .resize
             let W = bounds.width / c.width
@@ -347,7 +352,8 @@ struct HUDView: View {
             ZStack {
                 PreviewView(
                     session: capture.session,
-                    crop: capture.faceFraming ? capture.cropRect() : nil
+                    crop: capture.faceFraming ? capture.cropRect() : nil,
+                    cropMoved: capture.cropMoved
                 )
                 .background(Color.black)
                 Scanlines()
@@ -559,9 +565,22 @@ struct HUDView: View {
     private var controls: some View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                DevicePicker(
-                    label: "CAM", icon: "camera", items: capture.cameras,
-                    selection: $capture.cameraID, disabled: capture.isRecording)
+                HStack(spacing: 8) {
+                    DevicePicker(
+                        label: "CAM", icon: "camera", items: capture.cameras,
+                        selection: $capture.cameraID, disabled: capture.isRecording)
+                    Picker(
+                        "",
+                        selection: Binding(
+                            get: { capture.formatID }, set: { capture.setFormat($0) })
+                    ) {
+                        ForEach(capture.formats) { Text($0.name).tag($0.id) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 120)
+                    .disabled(capture.isRecording)
+                }
                 DevicePicker(
                     label: "MIC", icon: "mic", items: capture.mics,
                     selection: $capture.micID, disabled: capture.isRecording)
@@ -603,8 +622,10 @@ struct HUDView: View {
             }
             // Off → «○ ЛИЦО β» (enable). Aligning → «◎ ЛИЦО 12» (click = lock now).
             // Locked → «🔒 ЛИЦО» (click = align again for 15 s). ✕ turns it off.
-            HUDButton(title: faceTitle, active: model.config.faceFraming) {
-                if !model.config.faceFraming {
+            HUDButton(
+                title: faceTitle, active: model.config.faceFraming && !model.config.faceFollow
+            ) {
+                if !model.config.faceFraming || model.config.faceFollow {
                     model.setFaceFraming(true)
                 } else if capture.faceAlignLeft > 0 {
                     capture.lockFace()
@@ -617,6 +638,11 @@ struct HUDView: View {
                     "Экспериментально: 15 секунд кадр выравнивается так, чтобы лицо было по центру, потом замирает. Клик по замку — выровнять заново.",
                     "Experimental: for 15 s the frame centers your face, then it locks. Click the lock to align again."
                 ))
+            // Third mode: follow all the time, also while recording.
+            HUDButton(title: "∞", active: model.config.faceFraming && model.config.faceFollow) {
+                model.setFaceFraming(true, follow: true)
+            }
+            .help(T("Постоянно следить за лицом, и во время записи", "Follow the face all the time, also while recording"))
             if model.config.faceFraming {
                 HUDButton(title: "✕") { model.setFaceFraming(false) }
                     .help(T("Выключить «лицо по центру»", "Turn face framing off"))
@@ -638,9 +664,11 @@ struct HUDView: View {
     }
 
     private var faceTitle: String {
-        if !model.config.faceFraming { return "○ " + T("ЛИЦО β", "FACE β") }
+        if !model.config.faceFraming || model.config.faceFollow {
+            return "○ " + T("ЛИЦО β", "FACE β")
+        }
         if capture.faceAlignLeft > 0 {
-            return (capture.faceCenter != nil ? "◉ " : "◎ ") + T("ЛИЦО ", "FACE ")
+            return (capture.faceFound ? "◉ " : "◎ ") + T("ЛИЦО ", "FACE ")
                 + "\(capture.faceAlignLeft)"
         }
         return "🔒 " + T("ЛИЦО", "FACE")

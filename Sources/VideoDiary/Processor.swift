@@ -73,7 +73,23 @@ final class Processor: ObservableObject {
         ]
     }
 
-    func process(paths: LogPaths, meta: [String: Any], config: AppConfig, modelPath: String) {
+    /// ffmpeg command file that moves the crop along the recorded path; nil = static crop.
+    static func writeCropCommands(_ track: [CropPoint]) -> URL? {
+        guard track.count > 1 else { return nil }
+        // Temp path without characters that need escaping inside an ffmpeg filter.
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("crop-\(UUID().uuidString).txt")
+        let text = track.map {
+            String(format: "%.3f crop x %d, crop y %d;", $0.t, $0.x, $0.y)
+        }.joined(separator: "\n")
+        do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { return nil }
+        return url
+    }
+
+    func process(
+        paths: LogPaths, meta: [String: Any], config: AppConfig, modelPath: String,
+        cropTrack: [CropPoint] = []
+    ) {
         busy = true
         lastDir = paths.dir
         lastPaths = paths
@@ -125,11 +141,16 @@ final class Processor: ObservableObject {
             // 3. Final mp4 + clean audio in AAC. Landscape: original video stream (copy, no
             //    re-encode). Square / vertical: centered crop, hardware H.264 re-encode.
             let audioForVideo = cleanOK ? paths.audioClean.path : paths.audioRaw.path
-            // Face framing (experimental): exact pixel crop frozen at record start.
+            // Face framing (experimental): exact pixel crop frozen at record start, or moving
+            // along the path recorded in follow mode.
+            let cropCommands = Self.writeCropCommands(cropTrack)
+            defer { cropCommands.map { try? FileManager.default.removeItem(at: $0) } }
             let faceCrop: String? = (meta["crop"] as? [String: Int]).flatMap { c in
                 guard let w = c["w"], let h = c["h"], let x = c["x"], let y = c["y"], w > 0, h > 0
                 else { return nil }
-                return "crop=\(w):\(h):\(x):\(y)"
+                let first = cropTrack.first
+                let crop = "crop=\(w):\(h):\(first?.x ?? x):\(first?.y ?? y)"
+                return (cropCommands.map { "sendcmd=f=\($0.path)," } ?? "") + crop
             }
             let videoCodec: [String] =
                 (faceCrop ?? FrameCrop.from(config.frame).ffmpegCrop).map {

@@ -99,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerLoginItem()
         model.config = ConfigStore.load()
         capture.setTargetRatio(FrameCrop.from(model.config.frame).ratio)
-        capture.setFaceFraming(model.config.faceFraming)
+        capture.setFaceFraming(model.config.faceFraming, follow: model.config.faceFollow)
         model.capture = capture
         model.processor = processor
         model.context = context
@@ -140,7 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func apply(_ cfg: AppConfig) {
         model.config = cfg
         capture.setTargetRatio(FrameCrop.from(cfg.frame).ratio)
-        capture.setFaceFraming(cfg.faceFraming)
+        capture.setFaceFraming(cfg.faceFraming, follow: cfg.faceFollow)
         ConfigStore.save(cfg)
         FFmpeg.shared.refresh(cfg.ffmpegPath)
         model.refreshDay()
@@ -458,11 +458,12 @@ final class AppModel: ObservableObject {
     }
 
     /// EXPERIMENTAL face framing toggle from the recorder.
-    func setFaceFraming(_ on: Bool) {
+    func setFaceFraming(_ on: Bool, follow: Bool = false) {
         guard capture?.isRecording != true else { return }
         config.faceFraming = on
+        config.faceFollow = on && follow
         ConfigStore.save(config)
-        capture?.setFaceFraming(on)
+        capture?.setFaceFraming(on, follow: follow)
     }
     private var currentPaths: LogPaths?
     private var startDate = Date()
@@ -583,7 +584,8 @@ final class AppModel: ObservableObject {
         let cam = capture.currentCameraName
         let mic = capture.currentMicName
         let crop = FrameCrop.from(config.frame)
-        // Face framing: crop region is frozen at this moment and passed to the processor.
+        // Face framing: crop region at this moment. Aligned mode keeps it for the whole recording,
+        // follow mode adds the recorded path (capture.cropTrack).
         let faceCrop = config.faceFraming ? capture.cropPixels() : nil
         let info =
             capture.videoInfo + (crop == .landscape && faceCrop == nil ? "" : " · " + crop.label)
@@ -612,8 +614,11 @@ final class AppModel: ObservableObject {
             meta["location"] = dict(place)
             meta["weather"] = dict(weather)
             if let faceCrop { meta["crop"] = faceCrop }
+            let track = faceCrop == nil ? [] : capture.cropTrack
+            if !track.isEmpty { meta["crop_follow"] = true }
             processor.process(
-                paths: paths, meta: meta, config: self.config, modelPath: self.modelPath)
+                paths: paths, meta: meta, config: self.config, modelPath: self.modelPath,
+                cropTrack: track)
             self.refreshDay()
         }
     }
