@@ -41,12 +41,28 @@ struct Step: Identifiable, Equatable {
 /// final mp4 with clean audio, transcription (GigaAM -> Groq fallback), meta.json.
 final class Processor: ObservableObject {
     @Published var steps: [Step] = []
-    @Published var busy = false
+    @Published var busy = false {
+        didSet { if oldValue, !busy { finishedAt = Date() } }
+    }
+    /// When the last processing / retry ended; nil = nothing to show.
+    private(set) var finishedAt: Date?
     @Published var lastDir: URL?
     var lastPaths: LogPaths?
     @Published var lastTranscript: String = ""
     @Published var sttProvider: String = ""
     @Published var uploadInfo: String = ""
+
+    /// Forgets the finished record in the UI only; its files are not touched.
+    func clearResult() {
+        guard !busy else { return }
+        steps = []
+        lastDir = nil
+        lastPaths = nil
+        lastTranscript = ""
+        sttProvider = ""
+        uploadInfo = ""
+        finishedAt = nil
+    }
 
     private let queue = DispatchQueue(label: "videodiary.processor")
 

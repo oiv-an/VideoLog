@@ -117,6 +117,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSApplication.didChangeScreenParametersNotification, object: nil,
             queue: .main
         ) { [weak self] _ in self?.ensureOnScreen() }
+        // Window left open overnight: new day → fresh header, no result of yesterday's record.
+        nc.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) {
+            [weak self] _ in
+            guard let self, self.hudPanel.isVisible, !self.capture.isRecording else { return }
+            self.model.clearStaleResult()
+            self.model.refreshDay()
+        }
         nc.addObserver(forName: .showWizard, object: nil, queue: .main) { [weak self] _ in
             self?.showWizard()
         }
@@ -402,7 +409,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if capture.isRecording { return }  // never hide controls mid-recording
             hudPanel.orderOut(nil)
             capture.stop()
+            model.clearResult()  // seen → the next open starts clean
         } else {
+            model.clearStaleResult()
             model.refreshDay()
             context.refresh()
             NSApp.activate(ignoringOtherApps: true)
@@ -652,6 +661,24 @@ final class AppModel: ObservableObject {
         player?.stop()
         player = nil
         playing = ""
+    }
+
+    /// How long a result that finished while the recorder was closed waits to be seen.
+    static let resultLifetime: TimeInterval = 3600
+
+    /// Removes the finished record (steps, A/B, transcript) from the recorder. Files stay.
+    /// Does nothing while recording or processing.
+    func clearResult() {
+        guard let processor, !processor.busy, capture?.isRecording != true else { return }
+        stopPlayback()
+        processor.clearResult()
+    }
+
+    func clearStaleResult() {
+        guard let done = processor?.finishedAt,
+            Date().timeIntervalSince(done) > Self.resultLifetime
+        else { return }
+        clearResult()
     }
 
     func openFolder() {
