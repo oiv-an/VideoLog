@@ -33,6 +33,8 @@ Everything runs on your Mac. Nothing goes to the internet unless you turn it on 
 
 Done: the orb appears on the right edge of the screen. Click it to open the recorder, **Space** starts/stops recording. VideoLog starts at login by itself.
 
+After a recording the window shows the processing steps, the transcript and a raw/clean sound comparison. Close it, and the next time the recorder opens clean, ready for a new entry; the files stay in the day folder. If transcription, subtitles or upload failed, press **↻ RETRY** before closing the window.
+
 VideoLog updates itself. It checks GitHub Releases after launch and once a day, verifies the signature of the new version and installs it when its windows are closed and nobody has used the Mac for a minute. A recording or processing is never interrupted. To update right away, press ↻ in the recorder or right-click the orb → *Check for updates*. A build you made from source does not update by itself.
 
 **If something doesn't work**
@@ -49,11 +51,11 @@ Everything is in the recorder window. Resize it from any edge or corner: the vid
 - **Frame**: 16:9, 1:1 or 9:16. Square and vertical videos are cut out of the camera picture, so 4K gives the sharpest 9:16.
 - **Face framing (beta)**:
 
-| Button   | What it does                                                               |
-| -------- | -------------------------------------------------------------------------- |
-| **FACE** | Centers your face for 15 seconds, then locks the frame.                    |
-| **∞**    | Follows your face smoothly all the time, also while recording.             |
-| **✕**    | Off: the frame stays in the center.                                        |
+| Button   | What it does                                                   |
+| -------- | -------------------------------------------------------------- |
+| **FACE** | Centers your face for 15 seconds, then locks the frame.        |
+| **∞**    | Follows your face smoothly all the time, also while recording. |
+| **✕**    | Off: the frame stays in the center.                            |
 
 - **Grid**: rule-of-thirds lines for 10 seconds, only in the preview.
 
@@ -123,6 +125,8 @@ MIT — see [LICENSE](LICENSE). Models and FFmpeg are downloaded separately unde
 
 Всё: справа на экране появится кружок. Клик — окно записи, **Пробел** — старт/стоп. При входе в систему VideoLog запускается сам.
 
+После записи в окне видны шаги обработки, текст и сравнение звука до и после очистки. Закройте окно, и в следующий раз оно откроется чистым, готовым к новой записи, а файлы останутся в папке дня. Если распознавание, субтитры или загрузка не удались, нажмите **↻ ПОВТОРИТЬ** до закрытия окна.
+
 VideoLog обновляется сам. Он проверяет GitHub Releases после запуска и раз в сутки, сверяет подпись новой версии и ставит её, когда окна приложения закрыты и за Mac минуту никто не работает. Запись и обработка не прерываются. Чтобы обновиться сразу, нажмите ↻ в окне записи или правой кнопкой по кружку → «Проверить обновления». Версия, собранная из исходников, сама не обновляется.
 
 **Если что-то не работает**
@@ -139,11 +143,11 @@ VideoLog обновляется сам. Он проверяет GitHub Releases 
 - **Кадр**: 16:9, 1:1 или 9:16. Квадрат и вертикаль вырезаются из картинки камеры, поэтому самое чёткое 9:16 получается из 4K.
 - **Лицо в кадре (бета)**:
 
-| Кнопка   | Что делает                                                      |
-| -------- | --------------------------------------------------------------- |
-| **ЛИЦО** | 15 секунд ставит лицо по центру, потом фиксирует кадр.          |
-| **∞**    | Плавно следит за лицом всё время, в том числе во время записи.  |
-| **✕**    | Выключено: кадр по центру.                                      |
+| Кнопка   | Что делает                                                     |
+| -------- | -------------------------------------------------------------- |
+| **ЛИЦО** | 15 секунд ставит лицо по центру, потом фиксирует кадр.         |
+| **∞**    | Плавно следит за лицом всё время, в том числе во время записи. |
+| **✕**    | Выключено: кадр по центру.                                     |
 
 - **Сетка**: линии третей на 10 секунд, только в превью.
 
